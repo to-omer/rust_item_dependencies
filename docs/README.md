@@ -27,6 +27,18 @@ rustup toolchain install nightly-2026-09-30 --profile minimal --component llvm-t
 cargo +nightly-2026-09-30 install --git https://github.com/to-omer/rust_item_dependencies cargo-rid --locked
 ```
 
+### Dockerイメージを更新する
+
+既定のイメージは`ghcr.io/to-omer/rust_item_dependencies:main`です。ローカルにない場合は自動で取得し、すでにある場合は再利用します。公開された最新版の削減ツールと専用コンパイラを使うには、次のコマンドでイメージを更新してください。
+
+```console
+docker pull ghcr.io/to-omer/rust_item_dependencies:main
+```
+
+ホスト側のランチャーは、上のインストールコマンドで更新します。特定のタグやダイジェストを使う場合は、環境変数`RUST_ITEM_DEPENDENCIES_IMAGE`にイメージ参照を指定できます。
+
+### 削減を実行する
+
 対象のCargoプロジェクトで実行します。Linux・macOS・Windowsで同じコマンドを使います。
 
 ```console
@@ -46,8 +58,6 @@ cargo-rid docker
 依存クレートはコンテナ内の専用コンパイラでビルドします。取得した依存クレートと、プロジェクトごとのビルド成果物をDockerのビルドキャッシュに保持し、Cargoが再ビルドを必要としない成果物を再利用します。解析対象の削減と検証は毎回行います。Dockerのキャッシュを削除した場合は、次回の実行で再取得・再ビルドします。
 
 `--target-dir`はコンテナ内の出力先を指定し、既定の成果物キャッシュは使いません。削減したソース以外の生成物はホストへ戻しません。ホストの`target/`は入力として転送しますが、macOS・Windows向けや異なるコンパイラの成果物をLinux用のビルドへ流用することはできません。
-
-既定のイメージは`ghcr.io/to-omer/rust_item_dependencies:main`です。ローカルにない場合は自動で取得します。更新する場合は`docker pull ghcr.io/to-omer/rust_item_dependencies:main`を実行してください。特定のタグやdigestを使う場合は、環境変数`RUST_ITEM_DEPENDENCIES_IMAGE`へイメージ参照を指定できます。
 
 ## Cargoプロジェクトの実行プログラムを削減する
 
