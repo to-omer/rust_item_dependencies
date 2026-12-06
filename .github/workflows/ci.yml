@@ -25,11 +25,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            timeout: 60
+            timeout: 65
           - os: macos-latest
-            timeout: 60
+            timeout: 65
           - os: windows-latest
-            timeout: 75
+            timeout: 85
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,10 +138,10 @@ jobs:
         include:
           - os: windows-2025
             arch: amd64
-            timeout: 50
+            timeout: 60
           - os: ubuntu-24.04-arm
             arch: arm64
-            timeout: 25
+            timeout: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -252,7 +252,7 @@ jobs:
     needs: [full, container]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 6
     permissions:
       contents: read
       packages: write
