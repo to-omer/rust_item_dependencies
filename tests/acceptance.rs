@@ -376,6 +376,132 @@ fn keeps_an_empty_trait_import_that_supplies_a_method() {
 
 #[cfg(rust_item_dependencies_patched)]
 #[test]
+fn generated_use_groups_preserve_retained_branches_and_their_resolution() {
+    let source = concat!(
+        "mod m {\n",
+        "    pub mod removed { pub fn dead() {} }\n",
+        "    pub mod kept {\n",
+        "        pub trait Extra { fn extra(self) -> Self; }\n",
+        "        impl Extra for u32 { fn extra(self) -> Self { self + 1 } }\n",
+        "        pub fn number() -> u32 { 41 }\n",
+        "        pub fn unused() {}\n",
+        "    }\n",
+        "}\n",
+        "macro_rules! imports { () => { use m::{removed::{dead}, {kept::{number, Extra::{}, unused}}}; }; }\n",
+        "imports!();\n",
+        "fn main() { println!(\"{}\", number().extra()); }\n",
+    );
+    let analyzer = Analyzer::new().expect("the qualified compiler artifact must be accepted");
+    let target = host_target();
+    let original_input = input(source, &target);
+    let reduction = analyzer.reduce(&original_input).unwrap();
+    assert!(!reduction.reduced_source().contains("removed"));
+    assert!(!reduction.reduced_source().contains("unused"));
+    assert!(
+        reduction
+            .reduced_source()
+            .contains("kept::{number, Extra::{}}")
+    );
+    let reduced_input = input(reduction.reduced_source(), &target);
+    assert_eq!(analyzer.reduce(&reduced_input).unwrap(), reduction);
+    let options = CompilationOptions::default();
+    let original = compile_and_run(&original_input, &options, "generated_use_original");
+    let reduced = compile_and_run(&reduced_input, &options, "generated_use_reduced");
+    assert!(original.status.success());
+    assert_eq!(original.stdout, b"42\n");
+    assert_eq!(reduced.status, original.status);
+    assert_eq!(reduced.stdout, original.stdout);
+    assert_eq!(reduced.stderr, original.stderr);
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
+fn generated_use_preserves_a_shared_list_with_a_possibly_empty_repetition() {
+    let source = concat!(
+        "mod m {\n",
+        "    pub fn f() -> u32 { 9 }\n",
+        "    pub fn g() {}\n",
+        "    pub mod n { pub fn h() -> u32 { 33 } }\n",
+        "}\n",
+        "macro_rules! imports {\n",
+        "    ($($module:ident::{ $name:ident }),*) => { use crate::m::{f, $($module::{$name},)* g}; };\n",
+        "}\n",
+        "mod empty { imports!(); pub fn value() -> u32 { f() } }\n",
+        "mod full { imports!(n::{h}); pub fn value() -> u32 { h() } }\n",
+        "fn unrelated() {}\n",
+        "fn main() { println!(\"{}\", empty::value() + full::value()); }\n",
+    );
+    let analyzer = Analyzer::new().expect("the qualified compiler artifact must be accepted");
+    let target = host_target();
+    let original_input = input(source, &target);
+    let reduction = analyzer.reduce(&original_input).unwrap();
+    assert!(!reduction.reduced_source().contains("unrelated"));
+    assert!(reduction.reduced_source().contains("imports!(n::{h});"));
+    let reduced_input = input(reduction.reduced_source(), &target);
+    assert_eq!(analyzer.reduce(&reduced_input).unwrap(), reduction);
+    let options = CompilationOptions::default();
+    let original = compile_and_run(&original_input, &options, "repeated_use_original");
+    let reduced = compile_and_run(&reduced_input, &options, "repeated_use_reduced");
+    assert!(original.status.success());
+    assert_eq!(original.stdout, b"42\n");
+    assert_eq!(reduced.status, original.status);
+    assert_eq!(reduced.stdout, original.stdout);
+    assert_eq!(reduced.stderr, original.stderr);
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
+fn generated_use_handles_captured_branches_and_separators() {
+    let definitions = concat!(
+        "mod m {\n",
+        "    pub fn f() -> u32 { 42 }\n",
+        "    pub mod n { pub fn h() {} }\n",
+        "}\n",
+    );
+    let analyzer = Analyzer::new().expect("the qualified compiler artifact must be accepted");
+    let target = host_target();
+    for (template, keeps_n, label) in [
+        (
+            "macro_rules! imports { ($sep:tt) => { use m::{n::{h} $sep f}; fn unrelated() {} }; } imports!(,);",
+            true,
+            "captured_use_separator",
+        ),
+        (
+            "macro_rules! imports { ($group:tt) => { use m::{$group, f}; fn unrelated() {} }; } imports!({n::{h}});",
+            false,
+            "captured_unused_use_branch",
+        ),
+        (
+            "macro_rules! imports { ($group:tt) => { use m::$group; fn unrelated() {} }; } imports!({n::{h}, f});",
+            true,
+            "captured_use_list",
+        ),
+        (
+            "macro_rules! imports { ($item:item) => { $item fn unrelated() {} }; } imports!(use m::{n::{h}, f};);",
+            true,
+            "captured_use_item",
+        ),
+    ] {
+        let source = format!("{definitions}{template}\nfn main() {{ println!(\"{{}}\", f()); }}\n");
+        let original_input = input(&source, &target);
+        let reduction = analyzer.reduce(&original_input).unwrap();
+        assert_eq!(reduction.reduced_source().contains("mod n"), keeps_n);
+        assert!(!reduction.reduced_source().contains("unrelated"));
+        let reduced_input = input(reduction.reduced_source(), &target);
+        assert_eq!(analyzer.reduce(&reduced_input).unwrap(), reduction);
+        let options = CompilationOptions::default();
+        let original = compile_and_run(&original_input, &options, &format!("{label}_original"));
+        let reduced = compile_and_run(&reduced_input, &options, &format!("{label}_reduced"));
+        assert!(original.status.success());
+        assert_eq!(original.stdout, b"42\n");
+        assert_eq!(reduced.status, original.status);
+        assert_eq!(reduced.stdout, original.stdout);
+        assert_eq!(reduced.stderr, original.stderr);
+    }
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
 fn macro_component_reductions_preserve_execution_and_reach_a_fixed_point() {
     let analyzer = Analyzer::new().expect("the qualified compiler artifact must be accepted");
     let target = host_target();

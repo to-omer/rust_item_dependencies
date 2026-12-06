@@ -107,7 +107,10 @@ pub(super) fn declarative_unit_census(
         match (boundary, unit.kind) {
             (
                 Some(DeclarativeBoundary::Rule),
-                WrittenUnitKind::NestedItem | WrittenUnitKind::UseItem | WrittenUnitKind::UseLeaf,
+                WrittenUnitKind::NestedItem
+                | WrittenUnitKind::UseItem
+                | WrittenUnitKind::UseGroup
+                | WrittenUnitKind::UseLeaf,
             ) => {
                 template_units.insert(unit.id);
                 if unit.kind == WrittenUnitKind::NestedItem {
@@ -198,7 +201,10 @@ pub(super) fn validate_templates(
         let rule = active_unit(units, facts.rule)?;
         if !matches!(
             unit.kind,
-            WrittenUnitKind::NestedItem | WrittenUnitKind::UseItem | WrittenUnitKind::UseLeaf
+            WrittenUnitKind::NestedItem
+                | WrittenUnitKind::UseItem
+                | WrittenUnitKind::UseGroup
+                | WrittenUnitKind::UseLeaf
         ) || rule.kind != WrittenUnitKind::MacroRule
             || unit.full_range.is_empty()
             || macro_rule_ancestors[unit.id.0 as usize] != Some(rule.id)

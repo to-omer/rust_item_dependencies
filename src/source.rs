@@ -143,6 +143,7 @@ pub enum WrittenUnitKind {
     MacroRule,
     NoEffectCfgAttr,
     InactiveCfgComponent,
+    UseGroup,
 }
 
 impl WrittenUnitKind {
@@ -161,6 +162,7 @@ impl WrittenUnitKind {
             Self::MacroRule => 10,
             Self::NoEffectCfgAttr => 11,
             Self::InactiveCfgComponent => 12,
+            Self::UseGroup => 13,
         }
     }
 }

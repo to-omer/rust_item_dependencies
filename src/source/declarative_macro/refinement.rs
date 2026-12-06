@@ -6,7 +6,7 @@ use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 #[cfg(rust_item_dependencies_patched)]
 use rustc_interface::interface::Compiler;
 #[cfg(rust_item_dependencies_patched)]
-use rustc_middle::ty::{MacroImplementationKind, TyCtxt};
+use rustc_middle::ty::{MacroImplementationKind, MacroInputTokenRange, TyCtxt};
 #[cfg(rust_item_dependencies_patched)]
 use rustc_span::hygiene::ExpnId;
 
@@ -63,6 +63,7 @@ pub(super) struct CompilerObservations<'tcx> {
     ordered: Vec<(u64, ExpnId, &'tcx rustc_middle::ty::MacroInvocationOrigin)>,
     selected_rules: FxHashMap<ExpnId, Option<SourceUnitId>>,
     eligible: FxHashSet<ExpnId>,
+    protected_inputs: FxHashMap<ExpnId, Vec<MacroInputTokenRange>>,
     complete_rules: BTreeMap<SourceUnitId, bool>,
     templates: Vec<ClassifiedTemplate>,
     capture_observations: FxHashMap<ExpnId, TemplateCaptureObservation>,
@@ -151,8 +152,9 @@ impl<'tcx> CompilerObservations<'tcx> {
         // If one invocation is incomplete, keep the whole rule unsplit.
         let mut complete_rules = BTreeMap::<SourceUnitId, bool>::new();
         let mut candidates = BTreeSet::<TemplateCandidate>::new();
-        let mut blocked_repetition_contents = BTreeSet::<(SourceUnitId, ByteRange)>::new();
+        let mut blocked_template_ranges = BTreeSet::<(SourceUnitId, ByteRange)>::new();
         let mut capture_observations = FxHashMap::<ExpnId, TemplateCaptureObservation>::default();
+        let mut protected_inputs = FxHashMap::default();
         let parser_tokens =
             tokenize_parser_tokens(&inventory.original).map_err(|error| match error {
                 SourceSyntaxError::SourceTooLarge => SourceError::SourceTooLarge,
@@ -201,9 +203,12 @@ impl<'tcx> CompilerObservations<'tcx> {
                 continue;
             };
             candidates.extend(observed.candidates);
-            blocked_repetition_contents.extend(
+            if !observed.protected_inputs.is_empty() {
+                protected_inputs.insert(*expansion_id, observed.protected_inputs);
+            }
+            blocked_template_ranges.extend(
                 observed
-                    .blocked_repetition_contents
+                    .blocked_template_ranges
                     .into_iter()
                     .map(|range| (rule, range)),
             );
@@ -215,15 +220,10 @@ impl<'tcx> CompilerObservations<'tcx> {
                 return Err(SourceError::IncompleteDeclarativeMacroObservation);
             }
         }
-        let blocked_repetition_contents =
-            blocked_range_index(blocked_repetition_contents.into_iter())?;
+        let blocked_template_ranges = blocked_range_index(blocked_template_ranges.into_iter())?;
         candidates.retain(|candidate| {
             complete_rules.get(&candidate.rule) == Some(&true)
-                && !range_index_contains(
-                    &blocked_repetition_contents,
-                    candidate.rule,
-                    candidate.range,
-                )
+                && !range_index_contains(&blocked_template_ranges, candidate.rule, candidate.range)
         });
         let (templates, unsplittable) = classify_template_candidates(&candidates);
         for rule in unsplittable {
@@ -234,6 +234,7 @@ impl<'tcx> CompilerObservations<'tcx> {
             ordered,
             selected_rules,
             eligible,
+            protected_inputs,
             complete_rules,
             templates,
             capture_observations,
@@ -273,7 +274,7 @@ impl RefinementDraft {
         let template_layout = &observations.templates;
         let mut templates = Vec::new();
         let mut template_units = BTreeMap::<(SourceUnitId, ByteRange), u32>::new();
-        for (candidate, _, _) in template_layout {
+        for (candidate, _) in template_layout {
             let temporary_id = next_temporary;
             next_temporary = next_temporary
                 .checked_add(1)
@@ -285,7 +286,7 @@ impl RefinementDraft {
                 return Err(SourceError::IncompleteDeclarativeMacroObservation);
             }
         }
-        for (candidate, kind, parent_range) in template_layout {
+        for (candidate, parent_range) in template_layout {
             let temporary_id = template_units[&(candidate.rule, candidate.range)];
             let parent = if let Some(range) = parent_range {
                 *template_units
@@ -296,7 +297,7 @@ impl RefinementDraft {
             };
             pending.push(PendingUnit {
                 temporary_id,
-                kind: *kind,
+                kind: candidate.kind,
                 full_range: candidate.range,
                 parent: Some(parent),
                 cfg_state: CfgState::Active,
@@ -320,7 +321,7 @@ impl RefinementDraft {
         }
         let mut template_candidates_by_rule =
             BTreeMap::<SourceUnitId, Vec<(ByteRange, u32)>>::new();
-        for (candidate, _, _) in template_layout {
+        for (candidate, _) in template_layout {
             template_candidates_by_rule
                 .entry(candidate.rule)
                 .or_default()
@@ -429,6 +430,10 @@ impl RefinementDraft {
                 invocation,
                 rule,
                 matcher,
+                observations
+                    .protected_inputs
+                    .get(&expansion_id)
+                    .map_or(&[], Vec::as_slice),
                 next_temporary,
             )?
             else {
