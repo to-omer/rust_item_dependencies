@@ -154,12 +154,26 @@ pub(crate) fn rewrite_source(
     validate_retention(inventory, retained)?;
 
     let mut deletions = frontier_deletions(inventory, retained)?;
-    for item in inventory
-        .units
-        .iter()
-        .filter(|unit| unit.kind == WrittenUnitKind::UseItem && retained.contains(&unit.id))
-    {
-        deletions.extend(rewrite_use_item(inventory, item, retained)?);
+    let mut use_branches = BTreeMap::<SourceUnitId, Vec<&WrittenUnit>>::new();
+    for branch in inventory.units.iter().filter(|unit| {
+        matches!(
+            unit.kind,
+            WrittenUnitKind::UseGroup | WrittenUnitKind::UseLeaf
+        )
+    }) {
+        let parent = branch.parent.ok_or(SourceRewriteError::InvalidInventory)?;
+        use_branches.entry(parent).or_default().push(branch);
+    }
+    for (parent, branches) in use_branches {
+        if retained.contains(&parent) {
+            let group = &inventory.units[parent.0 as usize];
+            deletions.extend(rewrite_use_branches(
+                &inventory.original,
+                group,
+                branches,
+                retained,
+            )?);
+        }
     }
     for facts in &inventory.derive_targets {
         let DeriveTargetSourceFacts::Complete { attributes, .. } = facts else {
@@ -194,16 +208,19 @@ fn validate_inventory(inventory: &SourceInventory) -> Result<BTreeSet<u32>, Sour
     crate::source::validate_inventory(&inventory.original, &inventory.units, &inventory.pieces)
         .map_err(|_| SourceRewriteError::InvalidInventory)?;
 
-    for leaf in inventory
-        .units
-        .iter()
-        .filter(|unit| unit.kind == WrittenUnitKind::UseLeaf)
-    {
-        let Some(parent) = leaf.parent else {
+    for branch in inventory.units.iter().filter(|unit| {
+        matches!(
+            unit.kind,
+            WrittenUnitKind::UseGroup | WrittenUnitKind::UseLeaf
+        )
+    }) {
+        let Some(parent) = branch.parent else {
             return Err(SourceRewriteError::InvalidInventory);
         };
-        if inventory.units[parent.0 as usize].kind != WrittenUnitKind::UseItem
-            || leaf.full_range.start == leaf.full_range.end
+        if !matches!(
+            inventory.units[parent.0 as usize].kind,
+            WrittenUnitKind::UseItem | WrittenUnitKind::UseGroup
+        ) || branch.full_range.is_empty()
         {
             return Err(SourceRewriteError::InvalidInventory);
         }
@@ -295,8 +312,10 @@ fn frontier_deletions(
         .units
         .iter()
         .filter(|unit| {
-            unit.kind != WrittenUnitKind::UseLeaf
-                && !matcher_elements.contains(&unit.id)
+            !matches!(
+                unit.kind,
+                WrittenUnitKind::UseGroup | WrittenUnitKind::UseLeaf
+            ) && !matcher_elements.contains(&unit.id)
                 && !derive_elements.contains(&unit.id)
                 && !retained.contains(&unit.id)
                 && unit.parent.is_some_and(|parent| retained.contains(&parent))
@@ -463,48 +482,40 @@ fn rewrite_derive_attribute(
     Ok(deletions)
 }
 
-fn rewrite_use_item(
-    inventory: &SourceInventory,
-    item: &WrittenUnit,
+fn rewrite_use_branches(
+    source: &str,
+    group: &WrittenUnit,
+    mut branches: Vec<&WrittenUnit>,
     retained: &BTreeSet<SourceUnitId>,
 ) -> Result<Vec<ByteRange>, SourceRewriteError> {
-    let mut leaves = inventory
-        .units
-        .iter()
-        .filter(|unit| unit.kind == WrittenUnitKind::UseLeaf && unit.parent == Some(item.id))
-        .collect::<Vec<_>>();
-    leaves.sort_by_key(|leaf| leaf.full_range);
-    if leaves
+    branches.sort_by_key(|branch| branch.full_range);
+    if branches
         .windows(2)
         .any(|pair| pair[0].full_range.end > pair[1].full_range.start)
     {
         return Err(SourceRewriteError::InvalidUseTree);
     }
-    if leaves.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let retained_count = leaves
+    let retained_count = branches
         .iter()
-        .filter(|leaf| retained.contains(&leaf.id))
+        .filter(|branch| retained.contains(&branch.id))
         .count();
-    if retained_count == leaves.len() {
+    if retained_count == branches.len() {
         return Ok(Vec::new());
     }
     if retained_count == 0 {
         return Err(SourceRewriteError::InvalidRetention);
     }
 
-    let (tokens, delimiter_pairs) = tokenize_balanced_range(&inventory.original, item.full_range)
-        .map_err(|error| match error {
-        SourceSyntaxError::InvalidRange => SourceRewriteError::InvalidInventory,
-        SourceSyntaxError::SourceTooLarge | SourceSyntaxError::InvalidSyntax => {
-            SourceRewriteError::InvalidUseTree
-        }
-    })?;
-    let ranges = leaves
+    let (tokens, delimiter_pairs) =
+        tokenize_balanced_range(source, group.full_range).map_err(|error| match error {
+            SourceSyntaxError::InvalidRange => SourceRewriteError::InvalidInventory,
+            SourceSyntaxError::SourceTooLarge | SourceSyntaxError::InvalidSyntax => {
+                SourceRewriteError::InvalidUseTree
+            }
+        })?;
+    let ranges = branches
         .iter()
-        .map(|leaf| leaf.full_range)
+        .map(|branch| branch.full_range)
         .collect::<Vec<_>>();
     let pair = enclosing_brace(&tokens, &delimiter_pairs, &ranges, None)
         .ok_or(SourceRewriteError::InvalidUseTree)?;
@@ -513,7 +524,7 @@ fn rewrite_use_item(
         &tokens,
         &delimiter_pairs,
         pair,
-        &leaves,
+        &branches,
         retained,
         &mut deletions,
     )?;

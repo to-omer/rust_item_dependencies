@@ -2800,7 +2800,9 @@ impl MacroSourceContributorIndex {
                                 declarative_unit_kinds[template.unit.0 as usize]
                                     == Some(DeclarativeSourceUnitKind::TemplateComponent)
                             }
-                            WrittenUnitKind::UseItem | WrittenUnitKind::UseLeaf => {
+                            WrittenUnitKind::UseItem
+                            | WrittenUnitKind::UseGroup
+                            | WrittenUnitKind::UseLeaf => {
                                 declarative_unit_kinds[template.unit.0 as usize].is_none()
                             }
                             _ => false,

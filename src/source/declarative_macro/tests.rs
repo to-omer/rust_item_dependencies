@@ -20,11 +20,11 @@ use super::template::{
 use super::validation::{nearest_macro_rule_ancestors, validate_declarative_macro_source_facts};
 
 #[cfg(rust_item_dependencies_patched)]
-fn candidate(rule: u32, start: u32, end: u32, is_use: bool) -> TemplateCandidate {
+fn candidate(rule: u32, start: u32, end: u32, kind: WrittenUnitKind) -> TemplateCandidate {
     TemplateCandidate {
         rule: SourceUnitId(rule),
         range: ByteRange { start, end },
-        is_use,
+        kind,
     }
 }
 
@@ -32,49 +32,46 @@ fn candidate(rule: u32, start: u32, end: u32, is_use: bool) -> TemplateCandidate
 #[test]
 fn classifies_use_items_and_leaves_from_a_deep_containment_forest() {
     let mut candidates = BTreeSet::new();
-    for depth in 0..128 {
-        candidates.insert(candidate(1, depth, 256 - depth, true));
+    let expected = (0_u32..128)
+        .map(|depth| {
+            let kind = match depth {
+                0 => WrittenUnitKind::UseItem,
+                127 => WrittenUnitKind::UseLeaf,
+                _ => WrittenUnitKind::UseGroup,
+            };
+            let parent = depth.checked_sub(1).map(|parent| ByteRange {
+                start: parent,
+                end: 256 - parent,
+            });
+            let unit = candidate(1, depth, 256 - depth, kind);
+            candidates.insert(unit);
+            (unit, parent)
+        })
+        .collect::<Vec<_>>();
+    for (start, end) in [(300, 310), (320, 330), (400, 450), (410, 420)] {
+        candidates.insert(candidate(1, start, end, WrittenUnitKind::NestedItem));
     }
-    candidates.insert(candidate(1, 300, 310, false));
-    candidates.insert(candidate(1, 320, 330, false));
-    candidates.insert(candidate(1, 400, 450, false));
-    candidates.insert(candidate(1, 410, 420, false));
 
     let (layout, unsplittable) = classify_template_candidates(&candidates);
     assert!(unsplittable.is_empty());
-    let use_layout = layout
-        .iter()
-        .filter(|(_, kind, _)| matches!(kind, WrittenUnitKind::UseItem | WrittenUnitKind::UseLeaf))
-        .copied()
-        .collect::<Vec<_>>();
 
-    assert_eq!(
-        use_layout,
-        vec![
-            (candidate(1, 0, 256, true), WrittenUnitKind::UseItem, None,),
-            (
-                candidate(1, 127, 129, true),
-                WrittenUnitKind::UseLeaf,
-                Some(ByteRange { start: 0, end: 256 }),
-            ),
-        ]
-    );
+    assert_eq!(&layout[..128], expected);
     assert_eq!(
         layout
             .iter()
-            .filter(|(_, kind, _)| *kind == WrittenUnitKind::NestedItem)
+            .filter(|(unit, _)| unit.kind == WrittenUnitKind::NestedItem)
             .count(),
         4
     );
     assert_eq!(
         layout
             .iter()
-            .find(|(candidate, _, _)| candidate.range
+            .find(|(candidate, _)| candidate.range
                 == ByteRange {
                     start: 410,
                     end: 420
                 })
-            .and_then(|(_, _, parent)| *parent),
+            .and_then(|(_, parent)| *parent),
         Some(ByteRange {
             start: 400,
             end: 450
@@ -85,14 +82,16 @@ fn classifies_use_items_and_leaves_from_a_deep_containment_forest() {
 #[cfg(rust_item_dependencies_patched)]
 #[test]
 fn only_rules_with_ambiguous_template_ranges_stay_unsplit() {
+    use WrittenUnitKind::{NestedItem, UseItem};
+
     let candidates = BTreeSet::from([
-        candidate(1, 0, 10, false),
-        candidate(1, 0, 10, true),
-        candidate(1, 10, 20, false),
-        candidate(2, 0, 10, false),
-        candidate(2, 5, 15, false),
-        candidate(3, 0, 10, false),
-        candidate(3, 10, 20, false),
+        candidate(1, 0, 10, NestedItem),
+        candidate(1, 0, 10, UseItem),
+        candidate(1, 10, 20, NestedItem),
+        candidate(2, 0, 10, NestedItem),
+        candidate(2, 5, 15, NestedItem),
+        candidate(3, 0, 10, NestedItem),
+        candidate(3, 10, 20, NestedItem),
     ]);
     let (layout, unsplittable) = classify_template_candidates(&candidates);
     assert_eq!(
@@ -102,16 +101,8 @@ fn only_rules_with_ambiguous_template_ranges_stay_unsplit() {
     assert_eq!(
         layout,
         vec![
-            (
-                candidate(3, 0, 10, false),
-                WrittenUnitKind::NestedItem,
-                None
-            ),
-            (
-                candidate(3, 10, 20, false),
-                WrittenUnitKind::NestedItem,
-                None
-            ),
+            (candidate(3, 0, 10, NestedItem), None),
+            (candidate(3, 10, 20, NestedItem), None),
         ]
     );
 }

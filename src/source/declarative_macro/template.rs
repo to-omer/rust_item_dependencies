@@ -2,14 +2,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(rust_item_dependencies_patched)]
+use rustc_hir::{ItemKind, Node};
+#[cfg(rust_item_dependencies_patched)]
 use rustc_interface::interface::Compiler;
 #[cfg(rust_item_dependencies_patched)]
-use rustc_middle::ty::{MacroDeclarativeExpansion, MacroTranscriberComponentKind, TyCtxt};
+use rustc_middle::ty::{
+    MacroDeclarativeExpansion, MacroInputTokenRange, MacroOutputTokenOrigin,
+    MacroTranscriberComponentKind, TyCtxt,
+};
 
 #[cfg(rust_item_dependencies_patched)]
 use crate::macro_output::{MacroOutputRange, ValidatedDeclarativeOutputMeaning};
 #[cfg(rust_item_dependencies_patched)]
-use crate::source::syntax::{ParserToken, ParserTokenRewriteGuard};
+use crate::source::syntax::{ParserToken, ParserTokenRewriteGuard, tokenize_parser_tokens};
 #[cfg(any(rust_item_dependencies_patched, test))]
 use crate::source::{ByteRange, SourceError};
 #[cfg(rust_item_dependencies_patched)]
@@ -23,14 +28,22 @@ use super::capture::{TemplateCaptureObservation, capture_observation_for_expansi
 pub(super) struct TemplateCandidate {
     pub(super) rule: SourceUnitId,
     pub(super) range: ByteRange,
-    pub(super) is_use: bool,
+    pub(super) kind: WrittenUnitKind,
+}
+
+#[cfg(rust_item_dependencies_patched)]
+struct TemplateProjection {
+    range: ByteRange,
+    output: MacroOutputRange,
+    kind: WrittenUnitKind,
 }
 
 #[cfg(rust_item_dependencies_patched)]
 pub(super) struct TemplateExpansionCandidates {
     pub(super) candidates: Vec<TemplateCandidate>,
-    pub(super) blocked_repetition_contents: Vec<ByteRange>,
+    pub(super) blocked_template_ranges: Vec<ByteRange>,
     pub(super) captures: Option<TemplateCaptureObservation>,
+    pub(super) protected_inputs: Vec<MacroInputTokenRange>,
 }
 
 #[cfg(rust_item_dependencies_patched)]
@@ -76,24 +89,40 @@ pub(super) fn template_candidates_for_expansion(
     };
     let mut products = Vec::new();
     for definition in validated.definitions() {
-        products.push((
-            definition.output(),
-            matches!(
-                tcx.def_kind(definition.definition()),
-                rustc_hir::def::DefKind::Use
-            ),
-        ));
+        let kind = if tcx.def_kind(definition.definition()) == rustc_hir::def::DefKind::Use {
+            match tcx.hir_node_by_def_id(definition.definition()) {
+                Node::Item(item) if matches!(item.kind, ItemKind::Use(_)) => {
+                    WrittenUnitKind::UseItem
+                }
+                Node::NestedUseTree(tree) => match tree.kind {
+                    rustc_hir::UseKind::Nested { items } if !items.is_empty() => {
+                        WrittenUnitKind::UseGroup
+                    }
+                    _ => WrittenUnitKind::UseLeaf,
+                },
+                _ => return Ok(None),
+            }
+        } else {
+            WrittenUnitKind::NestedItem
+        };
+        products.push((definition.output(), kind));
     }
     for child in validated.children() {
-        products.push((child.output(), false));
+        products.push((child.output(), WrittenUnitKind::NestedItem));
     }
+    let mut use_branches = products
+        .iter()
+        .copied()
+        .filter(|(_, kind)| matches!(kind, WrittenUnitKind::UseGroup | WrittenUnitKind::UseLeaf))
+        .collect::<Vec<_>>();
+    use_branches.sort_unstable_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
     let discarded_outputs = validated.ledger().discarded_outputs();
     let mut output_ranges = products.clone();
     output_ranges.extend(
         discarded_outputs
             .iter()
             .copied()
-            .map(|range| (range, false)),
+            .map(|range| (range, WrittenUnitKind::NestedItem)),
     );
 
     let rule_range = inventory
@@ -102,7 +131,7 @@ pub(super) fn template_candidates_for_expansion(
         .filter(|unit| unit.id == rule && unit.kind == WrittenUnitKind::MacroRule)
         .ok_or(SourceError::InvalidInventory)?
         .full_range;
-    let token_ranges = template_token_source_ranges(
+    let token_source_ranges = template_token_source_ranges(
         compiler,
         inventory,
         rule_range,
@@ -110,30 +139,153 @@ pub(super) fn template_candidates_for_expansion(
         &repetition_output_closure.ancestors,
         output_ranges.iter().map(|(range, _)| *range),
     )?;
-    let token_ranges = TemplateTokenRangeIndex::new(&token_ranges)?;
-    let captures = capture_observation_for_expansion(
-        compiler,
-        inventory,
-        parser_tokens,
-        rewrite_guard,
-        rule_range,
-        expansion,
-        &output_ranges,
-    )?;
-    let mut candidates = BTreeMap::<ByteRange, bool>::new();
-    for (output, is_use) in output_ranges {
-        let Some(range) = token_ranges.source_range(output.start, output.end) else {
-            continue;
-        };
-        match candidates.entry(range) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(is_use);
+    let token_ranges = TemplateTokenRangeIndex::new(&token_source_ranges)?;
+    let repetition_ranges = expansion
+        .components
+        .iter()
+        .zip(&repetitions)
+        .filter(|(_, is_repetition)| **is_repetition)
+        .filter_map(|(component, _)| {
+            original_span_range(compiler, &inventory.offsets, component.span)
+                .ok()
+                .filter(|range| !range.is_empty() && rule_range.contains(*range))
+        })
+        .collect::<Vec<_>>();
+    let protected_uses = products
+        .iter()
+        .filter_map(|&(range, kind)| {
+            if kind != WrittenUnitKind::UseItem {
+                return None;
             }
-            std::collections::btree_map::Entry::Occupied(entry) if *entry.get() == is_use => {}
-            std::collections::btree_map::Entry::Occupied(_) => return Ok(None),
-        }
+            let output = &expansion.output_tokens[range.start as usize..range.end as usize];
+            let template = token_source_ranges[range.start as usize..range.end as usize]
+                .iter()
+                .filter_map(|&range| range)
+                .reduce(|enclosing, range| ByteRange {
+                    start: enclosing.start.min(range.start),
+                    end: enclosing.end.max(range.end),
+                });
+            // Fixed item boundaries can coexist with zero or more repetitions
+            // inside the item. A full item emitted in one repetition is already
+            // protected by the independently observed invocation element.
+            let has_inner_repetition = template.is_some_and(|item| {
+                repetition_ranges
+                    .iter()
+                    .any(|repetition| item.contains(*repetition))
+            });
+            let mixed_iterations = output
+                .iter()
+                .skip(1)
+                .any(|origin| origin.iterations != output[0].iterations);
+            // A captured token in the shell supplies the syntax between
+            // branches. Its spelling in the template is a metavariable.
+            (has_inner_repetition
+                || mixed_iterations
+                || use_has_captured_separator(expansion, range, &use_branches, compiler, inventory))
+            .then_some((range, template))
+        })
+        .collect::<Vec<_>>();
+    let mut protected_inputs = protected_uses
+        .iter()
+        .flat_map(|(range, _)| {
+            expansion.output_tokens[range.start as usize..range.end as usize]
+                .iter()
+                .flat_map(|token| {
+                    token.input_contributors.iter().copied().chain(
+                        token
+                            .iterations
+                            .iter()
+                            .flat_map(|iteration| iteration.input_contributors.iter().copied()),
+                    )
+                })
+        })
+        .collect::<Vec<_>>();
+    protected_inputs.sort_unstable_by_key(|input| (input.input_stream, input.start, input.end));
+    protected_inputs.dedup();
+    // A repeated branch can share its template spelling across many outputs,
+    // and a captured token can supply a delimiter. In either case the written
+    // and expanded comma lists cannot be edited as the same set of branches.
+    let protected_use_ranges = protected_uses
+        .iter()
+        .filter_map(|&(_, template)| template)
+        .collect::<Vec<_>>();
+    output_ranges
+        .retain(|&(output, _)| !protected_uses.iter().any(|(item, _)| item.contains(output)));
+    let captures = if protected_uses.is_empty() {
+        let ranges = output_ranges
+            .iter()
+            .map(|&(range, kind)| (range, kind != WrittenUnitKind::NestedItem))
+            .collect::<Vec<_>>();
+        capture_observation_for_expansion(
+            compiler,
+            inventory,
+            parser_tokens,
+            rewrite_guard,
+            rule_range,
+            expansion,
+            &ranges,
+        )?
+    } else {
+        None
+    };
+    let mut projected = output_ranges
+        .into_iter()
+        .filter_map(|(output, kind)| {
+            token_ranges
+                .source_range(output.start, output.end)
+                .map(|range| TemplateProjection {
+                    range,
+                    output,
+                    kind,
+                })
+        })
+        .collect::<Vec<_>>();
+    projected.sort_unstable_by_key(|candidate| {
+        (
+            candidate.range,
+            candidate.output.start,
+            std::cmp::Reverse(candidate.output.end),
+        )
+    });
+    let mut candidates = BTreeMap::new();
+    for occurrences in projected.chunk_by(|left, right| left.range == right.range) {
+        let first = &occurrences[0];
+        let kind = if occurrences
+            .iter()
+            .all(|candidate| candidate.kind == first.kind)
+        {
+            first.kind
+        } else {
+            // Several imports can share one spelling in the template, for
+            // example a captured item or a captured list of branches.
+            let end = occurrences
+                .iter()
+                .fold(first.output.end, |end, entry| end.max(entry.output.end));
+            let output = MacroOutputRange {
+                start: first.output.start,
+                end,
+            };
+            if !occurrences.iter().all(|entry| {
+                matches!(
+                    entry.kind,
+                    WrittenUnitKind::UseItem | WrittenUnitKind::UseGroup | WrittenUnitKind::UseLeaf
+                )
+            }) || !is_single_capture(expansion, output)
+            {
+                return Ok(None);
+            }
+            if occurrences
+                .iter()
+                .any(|entry| entry.kind == WrittenUnitKind::UseItem)
+            {
+                WrittenUnitKind::UseItem
+            } else {
+                WrittenUnitKind::UseLeaf
+            }
+        };
+        candidates.insert(first.range, kind);
     }
-    let mut blocked_repetition_contents = Vec::new();
+    let mut blocked_template_ranges = protected_use_ranges;
     for (component, is_repetition) in repetitions.iter().copied().enumerate() {
         if !is_repetition {
             continue;
@@ -149,30 +301,129 @@ pub(super) fn template_candidates_for_expansion(
         };
         if repetition_output_closure.descendants[component]
             || !rewrite_guard.deletion_preserves_identity(range)
+            || blocked_template_ranges
+                .iter()
+                .any(|item| item.contains(range))
         {
-            blocked_repetition_contents.push(range);
+            blocked_template_ranges.push(range);
             continue;
         }
         match candidates.entry(range) {
             std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(false);
+                entry.insert(WrittenUnitKind::NestedItem);
             }
-            std::collections::btree_map::Entry::Occupied(entry) if !*entry.get() => {}
+            std::collections::btree_map::Entry::Occupied(entry)
+                if *entry.get() == WrittenUnitKind::NestedItem => {}
             std::collections::btree_map::Entry::Occupied(_) => return Ok(None),
         }
     }
     Ok(Some(TemplateExpansionCandidates {
         candidates: candidates
             .into_iter()
-            .map(|(range, is_use)| TemplateCandidate {
-                rule,
-                range,
-                is_use,
-            })
+            .map(|(range, kind)| TemplateCandidate { rule, range, kind })
             .collect(),
-        blocked_repetition_contents,
+        blocked_template_ranges,
         captures,
+        protected_inputs,
     }))
+}
+
+#[cfg(rust_item_dependencies_patched)]
+fn use_has_captured_separator(
+    expansion: &MacroDeclarativeExpansion,
+    item: MacroOutputRange,
+    ordered_branches: &[(MacroOutputRange, WrittenUnitKind)],
+    compiler: &Compiler,
+    inventory: &SourceInventory,
+) -> bool {
+    let first = ordered_branches.partition_point(|(branch, _)| branch.start < item.start);
+    let last = ordered_branches.partition_point(|(branch, _)| branch.start < item.end);
+    let branches = &ordered_branches[first..last];
+    let branch_starts = branches
+        .iter()
+        .map(|(branch, _)| expansion.output_tokens[branch.start as usize].component)
+        .collect::<BTreeSet<_>>();
+    let mut active = Vec::<MacroOutputRange>::new();
+    let mut cursor = item.start;
+    let has_captured = |start: u32, end: u32| {
+        expansion.output_tokens[start as usize..end as usize]
+            .iter()
+            .any(|token| {
+                // A capture that starts a branch can also supply its surrounding
+                // list delimiters. It is one source unit for the existing edits.
+                !branch_starts.contains(&token.component)
+                    && capture_supplies_comma(expansion, token, compiler, inventory)
+            })
+    };
+    let mut rest = branches;
+    while let Some((&(branch, kind), remaining)) = rest.split_first() {
+        rest = remaining;
+        if branch.start >= item.end || !item.contains(branch) {
+            break;
+        }
+        while active
+            .last()
+            .is_some_and(|parent| parent.end <= branch.start)
+        {
+            let parent = active.pop().expect("the end of the branch was checked");
+            if has_captured(cursor, parent.end) {
+                return true;
+            }
+            cursor = parent.end;
+        }
+        if has_captured(cursor, branch.start) {
+            return true;
+        }
+        let whole_capture =
+            kind == WrittenUnitKind::UseGroup && is_single_capture(expansion, branch);
+        if kind == WrittenUnitKind::UseLeaf || whole_capture {
+            cursor = branch.end;
+            rest = &rest[rest.partition_point(|(next, _)| next.start < branch.end)..];
+        } else {
+            cursor = branch.start;
+            active.push(branch);
+        }
+    }
+    // Leaf paths and aliases can contain metavariables. They are part of the
+    // branch's own text, not syntax that joins branches.
+    has_captured(cursor, item.end)
+}
+
+#[cfg(rust_item_dependencies_patched)]
+fn is_single_capture(expansion: &MacroDeclarativeExpansion, output: MacroOutputRange) -> bool {
+    let tokens = &expansion.output_tokens[output.start as usize..output.end as usize];
+    let component = tokens[0].component;
+    expansion.components[component].kind == MacroTranscriberComponentKind::MetaVar
+        && tokens.iter().all(|token| token.component == component)
+}
+
+#[cfg(rust_item_dependencies_patched)]
+fn capture_supplies_comma(
+    expansion: &MacroDeclarativeExpansion,
+    token: &MacroOutputTokenOrigin,
+    compiler: &Compiler,
+    inventory: &SourceInventory,
+) -> bool {
+    token.input_contributors.iter().any(|input| {
+        let source_tokens = expansion
+            .matcher
+            .as_ref()
+            .and_then(|matcher| matcher.input_streams.get(input.input_stream as usize))
+            .and_then(|stream| stream.tokens.get(input.start as usize..input.end as usize));
+        source_tokens.is_none_or(|tokens| {
+            tokens.iter().any(|&span| {
+                original_span_range(compiler, &inventory.offsets, span)
+                    .ok()
+                    .and_then(|range| {
+                        inventory
+                            .original
+                            .get(range.start as usize..range.end as usize)
+                    })
+                    .and_then(|source| tokenize_parser_tokens(source).ok())
+                    .is_none_or(|spelling| spelling.iter().any(|token| token.text == ","))
+            })
+        })
+    })
 }
 
 #[cfg(any(rust_item_dependencies_patched, test))]
@@ -417,7 +668,7 @@ fn template_token_source_ranges(
 }
 
 #[cfg(rust_item_dependencies_patched)]
-pub(super) type ClassifiedTemplate = (TemplateCandidate, WrittenUnitKind, Option<ByteRange>);
+pub(super) type ClassifiedTemplate = (TemplateCandidate, Option<ByteRange>);
 
 #[cfg(rust_item_dependencies_patched)]
 pub(super) fn classify_template_candidates(
@@ -468,67 +719,29 @@ fn classify_rule_templates(candidates: &[TemplateCandidate]) -> Option<Vec<Class
         stack.push(index);
     }
 
-    let mut contains_use_descendant = vec![false; candidates.len()];
-    for index in (0..candidates.len()).rev() {
-        if let Some(parent) = parents[index] {
-            contains_use_descendant[parent] |=
-                candidates[index].is_use || contains_use_descendant[index];
+    for (candidate, parent) in candidates.iter().zip(&parents) {
+        if matches!(
+            candidate.kind,
+            WrittenUnitKind::UseGroup | WrittenUnitKind::UseLeaf
+        ) && !parent.is_some_and(|parent| {
+            matches!(
+                candidates[parent].kind,
+                WrittenUnitKind::UseItem | WrittenUnitKind::UseGroup
+            )
+        }) {
+            return None;
         }
-    }
-    let mut outermost_use_ancestor = vec![None; candidates.len()];
-    for index in 0..candidates.len() {
-        let Some(parent) = parents[index] else {
-            continue;
-        };
-        outermost_use_ancestor[index] =
-            outermost_use_ancestor[parent].or_else(|| candidates[parent].is_use.then_some(parent));
-    }
-
-    let mut kinds = vec![None; candidates.len()];
-    for (index, candidate) in candidates.iter().enumerate() {
-        let containing_use_item =
-            outermost_use_ancestor[index].map(|ancestor| candidates[ancestor].range);
-        let contains_use_child = contains_use_descendant[index];
-        let contained_by_use_child = containing_use_item.is_some();
-        let kind = if candidate.is_use && contains_use_child && !contained_by_use_child {
-            WrittenUnitKind::UseItem
-        } else if candidate.is_use && !contains_use_child && containing_use_item.is_some() {
-            kinds[index] = Some(WrittenUnitKind::UseLeaf);
-            continue;
-        } else if candidate.is_use && (contains_use_child || contained_by_use_child) {
-            // Intermediate use-tree prefixes are represented by the enclosing
-            // UseItem and the terminal leaves, matching the ordinary AST path.
-            continue;
-        } else {
-            WrittenUnitKind::NestedItem
-        };
-        kinds[index] = Some(kind);
-    }
-
-    let mut nearest_emitted_ancestor = vec![None; candidates.len()];
-    for index in 0..candidates.len() {
-        let Some(parent) = parents[index] else {
-            continue;
-        };
-        nearest_emitted_ancestor[index] = if kinds[parent].is_some() {
-            Some(parent)
-        } else {
-            nearest_emitted_ancestor[parent]
-        };
     }
 
     Some(
         candidates
             .iter()
             .enumerate()
-            .filter_map(|(index, candidate)| {
-                kinds[index].map(|kind| {
-                    (
-                        *candidate,
-                        kind,
-                        nearest_emitted_ancestor[index].map(|parent| candidates[parent].range),
-                    )
-                })
+            .map(|(index, candidate)| {
+                (
+                    *candidate,
+                    parents[index].map(|parent| candidates[parent].range),
+                )
             })
             .collect(),
     )

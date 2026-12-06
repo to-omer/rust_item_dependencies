@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(rust_item_dependencies_patched)]
 use rustc_interface::interface::Compiler;
 #[cfg(rust_item_dependencies_patched)]
-use rustc_middle::ty::MacroMatcherObservation;
+use rustc_middle::ty::{MacroInputTokenRange, MacroMatcherObservation};
 
 #[cfg(rust_item_dependencies_patched)]
 use crate::source::{
@@ -49,16 +49,19 @@ pub(super) fn matcher_repetitions(
     invocation: &WrittenUnit,
     rule: SourceUnitId,
     matcher: &MacroMatcherObservation,
+    protected_inputs: &[MacroInputTokenRange],
     next_temporary: u32,
 ) -> Result<Option<MatcherRepetitionDraft>, SourceError> {
     let Some(paths) = matcher_repetition_paths(matcher) else {
         return Ok(None);
     };
-    if matcher.input_streams.iter().any(|stream| {
-        !stream.complete
-            || stream.parent_output.is_some()
-            || stream.boundaries.len() != stream.tokens.len() + 1
-    }) {
+    if protected_inputs.iter().any(|input| !input.complete)
+        || matcher.input_streams.iter().any(|stream| {
+            !stream.complete
+                || stream.parent_output.is_some()
+                || stream.boundaries.len() != stream.tokens.len() + 1
+        })
+    {
         return Ok(None);
     }
 
@@ -74,8 +77,25 @@ pub(super) fn matcher_repetitions(
         )
     });
 
+    let mut unsplit = BTreeSet::new();
     for index in repetition_indices {
         let repetition = &matcher.repetitions[index];
+        let overlaps_protected_input = repetition.instances.iter().any(|instance| {
+            let range = instance.input;
+            protected_inputs.iter().any(|protected| {
+                protected.input_stream == range.input_stream
+                    && protected.start < range.end
+                    && range.start < protected.end
+            })
+        });
+        if overlaps_protected_input
+            || repetition
+                .parent_matcher_index
+                .is_some_and(|parent| unsplit.contains(&parent))
+        {
+            unsplit.insert(repetition.matcher_index);
+            continue;
+        }
         let Some(path) = paths.get(&repetition.matcher_index) else {
             return Ok(None);
         };
