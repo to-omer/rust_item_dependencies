@@ -14,7 +14,7 @@ Cargoの設定で選ばれる実行プログラムを削減し、検証に成功
 
 独立したソースファイルには`cargo rid input.rs`を使えます。初回は専用のRustコンパイラを`target/`配下に用意するため、完了まで時間がかかります。
 
-専用コンパイラのビルドを省く場合は、[Docker版](docs/README.md#dockerで使う)を利用できます。
+専用コンパイラのビルドを省く場合は、[Docker版](docs/README.md#dockerで使う)を利用できます。公開済みの修正を取り込む手順は[Dockerイメージの更新](docs/README.md#dockerイメージを更新する)にあります。
 
 ## ドキュメント
 
