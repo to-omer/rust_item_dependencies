@@ -12,7 +12,7 @@ use crate::source::SourceInventory;
 use std::collections::{HashSet, VecDeque};
 
 #[cfg(rust_item_dependencies_patched)]
-use rustc_hir::{attrs::NativeLibKind, def::DefKind};
+use rustc_hir::def::DefKind;
 #[cfg(rust_item_dependencies_patched)]
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
 #[cfg(rust_item_dependencies_patched)]
@@ -27,11 +27,15 @@ use rustc_middle::mono::{
 #[cfg(rust_item_dependencies_patched)]
 use rustc_middle::ty::adjustment::PointerCoercion;
 #[cfg(rust_item_dependencies_patched)]
+use rustc_middle::ty::consts::ConstExt;
+#[cfg(rust_item_dependencies_patched)]
 use rustc_middle::ty::{self, Instance};
 #[cfg(rust_item_dependencies_patched)]
 use rustc_session::config::EntryFnType;
 #[cfg(rust_item_dependencies_patched)]
 use rustc_span::{Span, def_id::LOCAL_CRATE};
+#[cfg(rust_item_dependencies_patched)]
+use rustc_structures::NativeLibKind;
 
 #[cfg(rust_item_dependencies_patched)]
 use crate::compiler_terms::{CompilerTermError, CompilerTermKind, TermHasher};
@@ -444,10 +448,7 @@ impl<'a, 'tcx> MonoCollector<'a, 'tcx> {
                     .map_err(|_| MonomorphizationError::QueryFailed)?
                     .ok_or(MonomorphizationError::IncompleteObservation)?;
             let request = (unevaluated.promoted.is_none()
-                && matches!(
-                    self.tcx.def_kind(unevaluated.def),
-                    DefKind::AssocConst { .. }
-                )
+                && matches!(self.tcx.def_kind(unevaluated.def), DefKind::AssocConst)
                 && self.tcx.trait_of_assoc(unevaluated.def).is_some())
             .then(|| {
                 self.tcx.erase_and_anonymize_regions(

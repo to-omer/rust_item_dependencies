@@ -1,22 +1,33 @@
-From 55975fa159e68c5f809521108b9c63f5aa6e4115 Mon Sep 17 00:00:00 2001
+From 0adc1c06201fb68db5afcba09cabfe339935da58 Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Fri, 14 Aug 2026 06:45:00 +0900
 Subject: [PATCH] rustc: preserve desugared associated path arguments
 
 ---
- compiler/rustc_hir_typeck/src/expr.rs         |  1 +
+ compiler/rustc_hir_typeck/src/expr.rs         |  5 +-
  .../rustc_hir_typeck/src/fn_ctxt/_impl.rs     |  2 +-
  ...typeck-impl-dependencies-for-loop-input.rs |  3 +
  .../typeck-impl-dependencies-for-loop.rs      | 81 +++++++++++++++++++
- 4 files changed, 86 insertions(+), 1 deletion(-)
+ 4 files changed, 89 insertions(+), 2 deletions(-)
  create mode 100644 tests/ui-fulldeps/auxiliary/typeck-impl-dependencies-for-loop-input.rs
  create mode 100644 tests/ui-fulldeps/typeck-impl-dependencies-for-loop.rs
 
 diff --git a/compiler/rustc_hir_typeck/src/expr.rs b/compiler/rustc_hir_typeck/src/expr.rs
-index cbbd66f64..d7ac41f63 100644
+index 4255f6b51..baaedaabc 100644
 --- a/compiler/rustc_hir_typeck/src/expr.rs
 +++ b/compiler/rustc_hir_typeck/src/expr.rs
-@@ -572,6 +572,7 @@ pub(crate) fn check_expr_path(
+@@ -28,7 +28,9 @@
+ use rustc_middle::ty::adjustment::{Adjust, Adjustment, AllowTwoPhase};
+ use rustc_middle::ty::consts::ConstExt;
+ use rustc_middle::ty::error::{ExpectedFound, TypeError};
+-use rustc_middle::ty::{self, AdtKind, ConstKind, GenericArgsRef, Ty, TypeVisitableExt, Unnormalized};
++use rustc_middle::ty::{
++    self, AdtKind, ConstKind, GenericArgsRef, Ty, TypeVisitableExt, Unnormalized,
++};
+ use rustc_session::diagnostics::feature_err;
+ use rustc_span::edit_distance::find_best_match_for_name;
+ use rustc_span::hygiene::DesugaringKind;
+@@ -582,6 +584,7 @@ pub(crate) fn check_expr_path(
              };
              if let Some(code) = code {
                  let args = self.fresh_args_for_item(expr.span, def_id);
@@ -25,10 +36,10 @@ index cbbd66f64..d7ac41f63 100644
                      code.clone()
                  });
 diff --git a/compiler/rustc_hir_typeck/src/fn_ctxt/_impl.rs b/compiler/rustc_hir_typeck/src/fn_ctxt/_impl.rs
-index 89ff35b00..5b9028159 100644
+index 3a47fecd7..48be8ac25 100644
 --- a/compiler/rustc_hir_typeck/src/fn_ctxt/_impl.rs
 +++ b/compiler/rustc_hir_typeck/src/fn_ctxt/_impl.rs
-@@ -311,7 +311,7 @@ pub(crate) fn write_splatted_call(
+@@ -283,7 +283,7 @@ pub(crate) fn write_splatted_call(
          }
      }
  

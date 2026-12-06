@@ -88,6 +88,12 @@ const MACRO_COMPONENT_CASES: &[(&str, &str, &str, &str)] = &[
         "macro_repetition_member_completeness",
     ),
     (
+        "macro repetition with generated attributes",
+        include_str!("fixtures/retention/macro_repeated_attributes.input.rs"),
+        include_str!("fixtures/retention/macro_repeated_attributes.expected.rs"),
+        "macro_repeated_attributes",
+    ),
+    (
         "nested generated macro rules",
         include_str!("fixtures/retention/nested_generated_macro_rules.input.rs"),
         include_str!("fixtures/retention/nested_generated_macro_rules.expected.rs"),
@@ -157,7 +163,7 @@ const MACRO_COMPONENT_CASES: &[(&str, &str, &str, &str)] = &[
 
 #[cfg(rust_item_dependencies_patched)]
 #[test]
-fn stable_1_99_inputs_preserve_dependencies_execution_and_a_fixed_point() {
+fn recently_stabilized_inputs_preserve_dependencies_execution_and_a_fixed_point() {
     let target = host_target();
     let options = CompilationOptions::default();
     let analyzer = Analyzer::new().unwrap();
@@ -173,6 +179,12 @@ fn stable_1_99_inputs_preserve_dependencies_execution_and_a_fixed_point() {
             include_str!("fixtures/retention/stable_1_99_apis.input.rs"),
             "fn round_trip",
             b"ok:42\n".as_slice(),
+        ),
+        (
+            "stable_1_100_apis",
+            include_str!("fixtures/retention/stable_1_100_apis.input.rs"),
+            "fn handle",
+            b"guard:42\n".as_slice(),
         ),
     ] {
         let original = input(source, &target);
@@ -285,6 +297,81 @@ fn complex_reductions_match_handwritten_sources() {
             .unwrap_or_else(|error| panic!("{case}: {error:?}"));
         assert_reduction(case, expected, &reduction);
     }
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
+fn prefixless_use_groups_survive_reduction_with_their_imports() {
+    let definitions = concat!(
+        "mod subject {\n    pub fn keep() -> u32 { 42 }\n    pub fn unused() {}\n}\n",
+        "use subject as alias;\n",
+    );
+    let analyzer = Analyzer::new().expect("the qualified compiler artifact must be accepted");
+    let target = host_target();
+    let options = CompilationOptions::default();
+    for (imports, keep_alias, artifact) in [
+        (
+            "use {{alias::{keep, {{}}, unused}}};",
+            true,
+            "use_groups_live_alias",
+        ),
+        (
+            "use {subject::keep, alias::{unused, {}}};",
+            false,
+            "use_groups_dead_alias",
+        ),
+    ] {
+        let source =
+            format!("{definitions}{imports}\nfn main() {{ println!(\"{{}}\", keep()); }}\n");
+        let original_input = input(&source, &target);
+        let reduction = analyzer.reduce(&original_input).unwrap();
+        assert!(!reduction.reduced_source().contains("unused"));
+        assert!(!reduction.reduced_source().contains("{{}}"));
+        assert_eq!(
+            reduction.reduced_source().contains("use subject as alias;"),
+            keep_alias
+        );
+        let reduced_input = input(reduction.reduced_source(), &target);
+        assert_eq!(analyzer.reduce(&reduced_input).unwrap(), reduction);
+        let original = compile_and_run(&original_input, &options, &format!("{artifact}_original"));
+        let reduced = compile_and_run(&reduced_input, &options, &format!("{artifact}_reduced"));
+        assert!(original.status.success());
+        assert_eq!(original.stdout, b"42\n");
+        assert_eq!(reduced.status, original.status);
+        assert_eq!(reduced.stdout, original.stdout);
+        assert_eq!(reduced.stderr, original.stderr);
+    }
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
+fn keeps_an_empty_trait_import_that_supplies_a_method() {
+    let source = concat!(
+        "mod methods {\n",
+        "    pub trait Print { fn print(self); }\n",
+        "    impl Print for u32 { fn print(self) { println!(\"{self}\"); } }\n",
+        "    pub fn value() -> u32 { 42 }\n",
+        "    pub fn unused() {}\n",
+        "}\n",
+        "use methods::{value, {Print::{}, unused}};\n",
+        "fn main() { value().print(); }\n",
+    );
+    let analyzer = Analyzer::new().expect("the qualified compiler artifact must be accepted");
+    let target = host_target();
+    let original_input = input(source, &target);
+    let reduction = analyzer.reduce(&original_input).unwrap();
+    assert!(!reduction.reduced_source().contains("unused"));
+    assert!(reduction.reduced_source().contains("Print::{}"));
+    let reduced_input = input(reduction.reduced_source(), &target);
+    assert_eq!(analyzer.reduce(&reduced_input).unwrap(), reduction);
+    let options = CompilationOptions::default();
+    let original = compile_and_run(&original_input, &options, "empty_trait_import_original");
+    let reduced = compile_and_run(&reduced_input, &options, "empty_trait_import_reduced");
+    assert!(original.status.success());
+    assert_eq!(original.stdout, b"42\n");
+    assert_eq!(reduced.status, original.status);
+    assert_eq!(reduced.stdout, original.stdout);
+    assert_eq!(reduced.stderr, original.stderr);
 }
 
 #[cfg(rust_item_dependencies_patched)]

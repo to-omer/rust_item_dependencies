@@ -1,4 +1,4 @@
-From 8fb2068f3845c312a1a2e9be92ece9b05dad6213 Mon Sep 17 00:00:00 2001
+From 1e2bfd17321956078d77cb4448b7ce9c32c412ac Mon Sep 17 00:00:00 2001
 From: to-omer <48119218+to-omer@users.noreply.github.com>
 Date: Sun, 16 Aug 2026 15:56:03 +0900
 Subject: [PATCH] Expose selected declarative macro rules
@@ -7,21 +7,22 @@ Subject: [PATCH] Expose selected declarative macro rules
  compiler/rustc_driver_impl/src/lib.rs         |   2 +-
  compiler/rustc_expand/src/base.rs             |   7 +-
  compiler/rustc_expand/src/mbe/macro_rules.rs  |  46 ++++--
- compiler/rustc_middle/src/ty/mod.rs           |  22 +++
+ compiler/rustc_middle/src/middle/resolve.rs   |   6 +-
+ compiler/rustc_middle/src/ty/mod.rs           |  18 +++
  compiler/rustc_resolve/src/def_collector.rs   |   1 +
  compiler/rustc_resolve/src/lib.rs             |   8 ++
  compiler/rustc_resolve/src/macros.rs          |  59 +++++++-
  .../auxiliary/macro-rule-observer-input.rs    |  40 ++++++
  tests/ui-fulldeps/macro-rule-observer.rs      | 132 ++++++++++++++++++
- 9 files changed, 304 insertions(+), 13 deletions(-)
+ 10 files changed, 305 insertions(+), 14 deletions(-)
  create mode 100644 tests/ui-fulldeps/auxiliary/macro-rule-observer-input.rs
  create mode 100644 tests/ui-fulldeps/macro-rule-observer.rs
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 2ad789683..3be4893fb 100644
+index 017b53029..ca168b7a4 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -31,10 +32,10 @@ index 2ad789683..3be4893fb 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_expand/src/base.rs b/compiler/rustc_expand/src/base.rs
-index 64b6e4b8e..f43a124c8 100644
+index fda75319b..0040570fb 100644
 --- a/compiler/rustc_expand/src/base.rs
 +++ b/compiler/rustc_expand/src/base.rs
-@@ -1059,7 +1059,12 @@ fn resolve_macro_invocation(
+@@ -1058,7 +1058,12 @@ fn resolve_macro_invocation(
          force: bool,
      ) -> Result<Arc<SyntaxExtension>, Indeterminate>;
  
@@ -49,7 +50,7 @@ index 64b6e4b8e..f43a124c8 100644
      fn check_unused_macros(&mut self);
  
 diff --git a/compiler/rustc_expand/src/mbe/macro_rules.rs b/compiler/rustc_expand/src/mbe/macro_rules.rs
-index b268b8b76..29a06bb24 100644
+index d762763b8..e2b5f4310 100644
 --- a/compiler/rustc_expand/src/mbe/macro_rules.rs
 +++ b/compiler/rustc_expand/src/mbe/macro_rules.rs
 @@ -151,7 +151,7 @@ pub(crate) fn from_tts<'cx>(
@@ -125,7 +126,7 @@ index b268b8b76..29a06bb24 100644
              }
  
              Ok(tts)
-@@ -808,6 +827,7 @@ pub fn compile_declarative_macro(
+@@ -805,6 +824,7 @@ pub fn compile_declarative_macro(
      let mut rules = Vec::new();
  
      while p.token != token::Eof {
@@ -133,7 +134,7 @@ index b268b8b76..29a06bb24 100644
          let unsafe_rule = p.eat_keyword_noexpect(kw::Unsafe);
          let unsafe_keyword_span = p.prev_token.span;
          if unsafe_rule && let Some(guar) = check_no_eof(sess, &p, "expected `attr`") {
-@@ -892,6 +912,8 @@ pub fn compile_declarative_macro(
+@@ -889,6 +909,8 @@ pub fn compile_declarative_macro(
              return dummy_syn_ext(guar.unwrap());
          };
          let lhs = mbe::macro_parser::compute_locs(&delimited.tts);
@@ -142,7 +143,7 @@ index b268b8b76..29a06bb24 100644
          if let Some(args) = args {
              let args_span = args.span();
              let mbe::TokenTree::Delimited(.., delimited) = args else {
-@@ -899,11 +921,19 @@ pub fn compile_declarative_macro(
+@@ -896,11 +918,19 @@ pub fn compile_declarative_macro(
              };
              let args = mbe::macro_parser::compute_locs(&delimited.tts);
              let body_span = lhs_span;
@@ -165,11 +166,20 @@ index b268b8b76..29a06bb24 100644
          }
          if p.token == token::Eof {
              break;
-diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
-index 242eed4f1..03caf718a 100644
---- a/compiler/rustc_middle/src/ty/mod.rs
-+++ b/compiler/rustc_middle/src/ty/mod.rs
-@@ -191,6 +191,10 @@ pub struct ResolverGlobalCtxt {
+diff --git a/compiler/rustc_middle/src/middle/resolve.rs b/compiler/rustc_middle/src/middle/resolve.rs
+index 3aaa7eabc..e11945337 100644
+--- a/compiler/rustc_middle/src/middle/resolve.rs
++++ b/compiler/rustc_middle/src/middle/resolve.rs
+@@ -17,7 +17,7 @@
+ use smallvec::SmallVec;
+ 
+ use crate::middle::privacy::EffectiveVisibilities;
+-use crate::ty::{MacroInvocationOrigin, Visibility};
++use crate::ty::{MacroInvocationOrigin, MacroRuleDefinition, Visibility};
+ 
+ /// The result of resolving a path before lowering to HIR,
+ /// with "module" segments resolved and associated item
+@@ -179,6 +179,10 @@ pub struct ResolverGlobalCtxt {
      pub resolved_import_uses: Vec<ResolvedImportUse>,
      /// Macro invocations after their path and expansion data have been finalized.
      pub macro_invocation_origins: UnordMap<ExpnId, MacroInvocationOrigin>,
@@ -180,7 +190,11 @@ index 242eed4f1..03caf718a 100644
      pub module_children: LocalDefIdMap<Vec<ModChild>>,
      pub ambig_module_children: LocalDefIdMap<Vec<AmbigModChild>>,
      pub glob_map: FxIndexMap<LocalDefId, FxIndexSet<Symbol>>,
-@@ -298,10 +302,28 @@ pub struct MacroInvocationOrigin {
+diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
+index b78bcb004..59c2cf639 100644
+--- a/compiler/rustc_middle/src/ty/mod.rs
++++ b/compiler/rustc_middle/src/ty/mod.rs
+@@ -241,10 +241,28 @@ pub struct MacroInvocationOrigin {
      pub target_span: Option<Span>,
      pub fragment_kind: MacroInvocationFragmentKind,
      pub implementation_kind: MacroImplementationKind,
@@ -206,14 +220,14 @@ index 242eed4f1..03caf718a 100644
 +    pub end_span: Span,
 +}
 +
- #[derive(Debug)]
- pub struct PerOwnerResolverData<'tcx> {
-     pub node_id_to_def_id: NodeMap<LocalDefId> = Default::default(),
+ #[derive(Copy, Clone, Debug, TyEncodable, TyDecodable, StableHash)]
+ pub struct ImplTraitHeader<'tcx> {
+     pub trait_ref: ty::EarlyBinder<'tcx, ty::TraitRef<'tcx>>,
 diff --git a/compiler/rustc_resolve/src/def_collector.rs b/compiler/rustc_resolve/src/def_collector.rs
-index 32453a629..e4e1e1f96 100644
+index 1db0be58f..2940454cd 100644
 --- a/compiler/rustc_resolve/src/def_collector.rs
 +++ b/compiler/rustc_resolve/src/def_collector.rs
-@@ -231,6 +231,7 @@ fn visit_item(&mut self, i: &'a Item) {
+@@ -230,6 +230,7 @@ fn visit_item(&mut self, i: &'a Item) {
              i.span,
              |this, feed| {
                  if let Some(ext) = opt_syn_ext {
@@ -222,10 +236,10 @@ index 32453a629..e4e1e1f96 100644
                  }
  
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index f044c1893..bddb6a0f1 100644
+index fed6e20a7..7abcbb328 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
-@@ -1375,6 +1375,12 @@ pub struct Resolver<'ra, 'tcx> {
+@@ -1397,6 +1397,12 @@ pub struct Resolver<'ra, 'tcx> {
      /// Exact source origins for successfully resolved macro invocations.
      macro_invocation_origins: UnordMap<ExpnId, MacroInvocationOrigin> = Default::default(),
  
@@ -238,7 +252,7 @@ index f044c1893..bddb6a0f1 100644
      /// `CrateNum` resolutions of `extern crate` items.
      extern_crate_map: UnordMap<LocalDefId, CrateNum> = Default::default(),
      module_children: LocalDefIdMap<Vec<ModChild>> = Default::default(),
-@@ -1969,6 +1975,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
+@@ -2005,6 +2011,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
          let maybe_unused_trait_imports = self.maybe_unused_trait_imports;
          let resolved_import_uses = self.resolved_import_uses;
          let macro_invocation_origins = self.macro_invocation_origins;
@@ -246,7 +260,7 @@ index f044c1893..bddb6a0f1 100644
          let glob_map = self.glob_map;
          let main_def = self.main_def;
          let confused_type_with_std_module = self.confused_type_with_std_module;
-@@ -2000,6 +2007,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
+@@ -2037,6 +2044,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
              maybe_unused_trait_imports,
              resolved_import_uses,
              macro_invocation_origins,
@@ -255,11 +269,11 @@ index f044c1893..bddb6a0f1 100644
              trait_impls: self.trait_impls,
              proc_macros,
 diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
-index 9bb58b4a4..e034e6577 100644
+index 8d168e98d..59c094daf 100644
 --- a/compiler/rustc_resolve/src/macros.rs
 +++ b/compiler/rustc_resolve/src/macros.rs
-@@ -22,8 +22,8 @@
- use rustc_hir::{Attribute, StabilityLevel};
+@@ -25,8 +25,8 @@
+ };
  use rustc_middle::middle::stability;
  use rustc_middle::ty::{
 -    MacroImplementationKind, MacroInvocationFragmentKind, MacroInvocationOrigin, RegisteredTools,

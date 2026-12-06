@@ -1,16 +1,18 @@
-From c12cd85bed16d013f14389f93bd2731860cb3e28 Mon Sep 17 00:00:00 2001
+From 1ffc3da02a9d39a9a08b9135ffa2be520e85caca Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Fri, 28 Aug 2026 05:52:23 +0900
 Subject: [PATCH] rustc: expose declarative macro component origins
 
 ---
+ Cargo.lock                                    |    1 +
  compiler/rustc_ast/src/tokenstream.rs         |   77 +-
  compiler/rustc_driver_impl/src/lib.rs         |    3 +-
+ compiler/rustc_expand/Cargo.toml              |    1 +
  compiler/rustc_expand/src/base.rs             |   93 +-
  compiler/rustc_expand/src/expand.rs           |  751 +++++++--
- compiler/rustc_expand/src/mbe/diagnostics.rs  |   19 +-
+ compiler/rustc_expand/src/mbe/diagnostics.rs  |   10 +-
  compiler/rustc_expand/src/mbe/macro_parser.rs |  619 ++++++-
- compiler/rustc_expand/src/mbe/macro_rules.rs  |  375 ++++-
+ compiler/rustc_expand/src/mbe/macro_rules.rs  |  359 +++-
  compiler/rustc_expand/src/mbe/transcribe.rs   | 1184 ++++++++++++-
  compiler/rustc_interface/src/interface.rs     |    6 +
  compiler/rustc_middle/src/ty/mod.rs           |  194 +++
@@ -23,32 +25,44 @@ Subject: [PATCH] rustc: expose declarative macro component origins
  compiler/rustc_parse/src/parser/stmt.rs       |   25 +-
  compiler/rustc_parse/src/parser/ty.rs         |    5 +-
  .../rustc_resolve/src/build_reduced_graph.rs  |    5 +
- compiler/rustc_resolve/src/def_collector.rs   |  438 +++--
- compiler/rustc_resolve/src/lib.rs             |   14 +
+ compiler/rustc_resolve/src/def_collector.rs   |  427 +++--
+ compiler/rustc_resolve/src/lib.rs             |   22 +-
  compiler/rustc_resolve/src/macros.rs          |  329 +++-
  compiler/rustc_session/src/session.rs         |    4 +
  .../examples/rustc-interface-example.rs       |    1 +
  .../rustc-interface-getting-diagnostics.rs    |    1 +
  src/librustdoc/core.rs                        |    1 +
- src/librustdoc/doctest.rs                     |    1 +
+ src/librustdoc/doctest.rs                     |   15 +-
  .../auxiliary/macro-rule-observer-input.rs    |  429 ++++-
  .../macro-rule-observer-invalid-output.rs     |   12 +
  tests/ui-fulldeps/macro-rule-observer.rs      | 1475 ++++++++++++++++-
  tests/ui-fulldeps/run-compiler-twice.rs       |    1 +
  tests/ui-fulldeps/typed-mono-successors.rs    |    1 +
- 32 files changed, 5938 insertions(+), 418 deletions(-)
+ 34 files changed, 5917 insertions(+), 427 deletions(-)
  create mode 100644 tests/ui-fulldeps/auxiliary/macro-rule-observer-invalid-output.rs
 
+diff --git a/Cargo.lock b/Cargo.lock
+index 39ed00551..cd11cb596 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4047,6 +4047,7 @@ dependencies = [
+  "rustc_lexer",
+  "rustc_lint_defs",
+  "rustc_macros",
++ "rustc_middle",
+  "rustc_parse",
+  "rustc_proc_macro",
+  "rustc_serialize",
 diff --git a/compiler/rustc_ast/src/tokenstream.rs b/compiler/rustc_ast/src/tokenstream.rs
-index 428f37b8a..6e1ca64ab 100644
+index 164d1cb8f..aab42acb3 100644
 --- a/compiler/rustc_ast/src/tokenstream.rs
 +++ b/compiler/rustc_ast/src/tokenstream.rs
 @@ -7,7 +7,7 @@
  use std::borrow::Cow;
  use std::hash::Hash;
  use std::ops::Range;
--use std::sync::Arc;
-+use std::sync::{Arc, Weak};
+-use std::sync::{Arc, LazyLock};
++use std::sync::{Arc, LazyLock, Weak};
  use std::{cmp, fmt, iter, mem};
  
  use rustc_data_structures::stable_hash::{StableHash, StableHashCtxt, StableHasher};
@@ -119,8 +133,8 @@ index 428f37b8a..6e1ca64ab 100644
          }
      }
  }
-@@ -624,7 +663,43 @@ pub enum Spacing {
- #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Encodable, Decodable)]
+@@ -638,7 +677,43 @@ pub enum Spacing {
+ #[derive(Clone, Debug, PartialEq, Eq, Hash, Encodable, Decodable)]
  pub struct TokenStream(Arc<Vec<TokenTree>>);
  
 +#[derive(Clone, Debug)]
@@ -161,13 +175,13 @@ index 428f37b8a..6e1ca64ab 100644
 +    }
 +
      pub fn new(tts: Vec<TokenTree>) -> TokenStream {
-         TokenStream(Arc::new(tts))
+         if tts.is_empty() { TokenStream::default() } else { TokenStream(Arc::new(tts)) }
      }
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 90018db5a..626444c08 100644
+index 8452b3f23..0bae14904 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -176,7 +190,7 @@ index 90018db5a..626444c08 100644
  
  /// Digest of the ordered patch queue used to build this compiler.
  ///
-@@ -237,6 +237,7 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+@@ -238,6 +238,7 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
          file_loader: None,
          external_resource_guard: None,
          proc_macro_load_guard: None,
@@ -184,8 +198,20 @@ index 90018db5a..626444c08 100644
          lint_caps: Default::default(),
          psess_created: None,
          track_state: None,
+diff --git a/compiler/rustc_expand/Cargo.toml b/compiler/rustc_expand/Cargo.toml
+index 1d0864ff7..b50c1742f 100644
+--- a/compiler/rustc_expand/Cargo.toml
++++ b/compiler/rustc_expand/Cargo.toml
+@@ -20,6 +20,7 @@ rustc_hir = { path = "../rustc_hir" }
+ rustc_lexer = { path = "../rustc_lexer" }
+ rustc_lint_defs = { path = "../rustc_lint_defs" }
+ rustc_macros = { path = "../rustc_macros" }
++rustc_middle = { path = "../rustc_middle" }
+ rustc_parse = { path = "../rustc_parse" }
+ # We must use the proc_macro version that we will compile proc-macros against,
+ # not the one from our own sysroot.
 diff --git a/compiler/rustc_expand/src/base.rs b/compiler/rustc_expand/src/base.rs
-index 888002fc2..0c8b43195 100644
+index bb6b0e935..fd561851d 100644
 --- a/compiler/rustc_expand/src/base.rs
 +++ b/compiler/rustc_expand/src/base.rs
 @@ -1,4 +1,5 @@
@@ -202,8 +228,8 @@ index 888002fc2..0c8b43195 100644
 +use rustc_ast::tokenstream::{MacroParserRange, TokenStream};
  use rustc_ast::visit::{AssocCtxt, Visitor};
  use rustc_ast::{self as ast, AttrVec, Attribute, HasAttrs, Item, NodeId, PatKind, Safety};
- use rustc_attr_ir::{
-@@ -415,9 +416,47 @@ pub trait GlobDelegationExpander {
+ use rustc_attr_ir::{self as attrs, CfgEntry, Deprecation, Stability, find_attr};
+@@ -414,9 +415,47 @@ pub trait GlobDelegationExpander {
      })
  }
  
@@ -251,7 +277,7 @@ index 888002fc2..0c8b43195 100644
      /// Creates an expression.
      fn make_expr(self: Box<Self>) -> Option<Box<ast::Expr>> {
          None
-@@ -1043,6 +1082,7 @@ fn visit_ast_fragment_with_placeholders(
+@@ -1042,6 +1081,7 @@ fn visit_ast_fragment_with_placeholders(
          &mut self,
          expn_id: LocalExpnId,
          fragment: &AstFragment,
@@ -259,7 +285,7 @@ index 888002fc2..0c8b43195 100644
      );
      fn register_builtin_macro(&mut self, name: Symbol, ext: SyntaxExtensionKind);
  
-@@ -1070,6 +1110,57 @@ fn record_macro_rule_usage(
+@@ -1069,6 +1109,57 @@ fn record_macro_rule_usage(
          invocation_id: LocalExpnId,
      );
  
@@ -318,7 +344,7 @@ index 888002fc2..0c8b43195 100644
  
      // Resolver interfaces for specific built-in macros.
 diff --git a/compiler/rustc_expand/src/expand.rs b/compiler/rustc_expand/src/expand.rs
-index 09541ae3f..cb158b763 100644
+index e937c02e9..ea990b3cc 100644
 --- a/compiler/rustc_expand/src/expand.rs
 +++ b/compiler/rustc_expand/src/expand.rs
 @@ -4,13 +4,13 @@
@@ -338,9 +364,9 @@ index 09541ae3f..cb158b763 100644
  };
  use rustc_ast_pretty::pprust;
  use rustc_attr_ir::target::Target;
-@@ -21,6 +21,7 @@
+@@ -20,6 +20,7 @@
+     eval_config_entry, parse_cfg, validate_attr,
  };
- use rustc_data_structures::Limit;
  use rustc_data_structures::flat_map_in_place::FlatMapInPlace;
 +use rustc_data_structures::fx::FxHashMap;
  use rustc_errors::PResult;
@@ -736,7 +762,7 @@ index 09541ae3f..cb158b763 100644
                      err.span(span);
                  }
                  annotate_err_with_kind(&mut err, kind, span);
-                 let guar = err.emit();
+                 let guar = err.emit_err();
                  self.cx.macro_error_and_trace_macros_diag();
 -                kind.dummy(span, guar)
 +                ParsedAstFragment::without_root_range(kind.dummy(span, guar))
@@ -1096,7 +1122,7 @@ index 09541ae3f..cb158b763 100644
      }
  }
  
-@@ -1337,6 +1654,9 @@ fn declared_idents(&self) -> Vec<Ident> {
+@@ -1331,6 +1648,9 @@ fn expand_cfg_false(
      }
  
      fn as_target(&self) -> Target;
@@ -1105,8 +1131,8 @@ index 09541ae3f..cb158b763 100644
 +    }
  }
  
- impl InvocationCollectorNode for Box<ast::Item> {
-@@ -1344,6 +1664,9 @@ impl InvocationCollectorNode for Box<ast::Item> {
+ pub trait DeclaredIdents {
+@@ -1375,6 +1695,9 @@ impl InvocationCollectorNode for Box<ast::Item> {
      fn to_annotatable(self) -> Annotatable {
          Annotatable::Item(self)
      }
@@ -1116,7 +1142,7 @@ index 09541ae3f..cb158b763 100644
      fn fragment_to_output(fragment: AstFragment) -> Self::OutputTy {
          fragment.make_items()
      }
-@@ -1495,6 +1818,9 @@ fn as_target(&self) -> Target {
+@@ -1532,6 +1855,9 @@ fn collect_use_tree_leaves(ut: &ast::UseTree, idents: &mut Vec<Ident>) {
  
  struct TraitItemTag;
  impl InvocationCollectorNode for AstNodeWrapper<Box<ast::AssocItem>, TraitItemTag> {
@@ -1126,7 +1152,7 @@ index 09541ae3f..cb158b763 100644
      type OutputTy = SmallVec<[Box<ast::AssocItem>; 1]>;
      type ItemKind = AssocItemKind;
      const KIND: AstFragmentKind = AstFragmentKind::TraitItems;
-@@ -1542,6 +1868,9 @@ fn as_target(&self) -> Target {
+@@ -1579,6 +1905,9 @@ fn as_target(&self) -> Target {
  
  struct ImplItemTag;
  impl InvocationCollectorNode for AstNodeWrapper<Box<ast::AssocItem>, ImplItemTag> {
@@ -1136,7 +1162,7 @@ index 09541ae3f..cb158b763 100644
      type OutputTy = SmallVec<[Box<ast::AssocItem>; 1]>;
      type ItemKind = AssocItemKind;
      const KIND: AstFragmentKind = AstFragmentKind::ImplItems;
-@@ -1589,6 +1918,9 @@ fn as_target(&self) -> Target {
+@@ -1626,6 +1955,9 @@ fn as_target(&self) -> Target {
  
  struct TraitImplItemTag;
  impl InvocationCollectorNode for AstNodeWrapper<Box<ast::AssocItem>, TraitImplItemTag> {
@@ -1146,7 +1172,7 @@ index 09541ae3f..cb158b763 100644
      type OutputTy = SmallVec<[Box<ast::AssocItem>; 1]>;
      type ItemKind = AssocItemKind;
      const KIND: AstFragmentKind = AstFragmentKind::TraitImplItems;
-@@ -1635,6 +1967,9 @@ fn as_target(&self) -> Target {
+@@ -1672,6 +2004,9 @@ fn as_target(&self) -> Target {
  }
  
  impl InvocationCollectorNode for Box<ast::ForeignItem> {
@@ -1156,7 +1182,7 @@ index 09541ae3f..cb158b763 100644
      const KIND: AstFragmentKind = AstFragmentKind::ForeignItems;
      fn to_annotatable(self) -> Annotatable {
          Annotatable::ForeignItem(self)
-@@ -1812,6 +2147,9 @@ fn as_target(&self) -> Target {
+@@ -1837,6 +2172,9 @@ fn as_target(&self) -> Target {
  }
  
  impl InvocationCollectorNode for ast::Stmt {
@@ -1166,7 +1192,7 @@ index 09541ae3f..cb158b763 100644
      const KIND: AstFragmentKind = AstFragmentKind::Stmts;
      fn to_annotatable(self) -> Annotatable {
          Annotatable::Stmt(Box::new(self))
-@@ -1989,6 +2327,9 @@ fn as_target(&self) -> Target {
+@@ -2014,6 +2352,9 @@ fn as_target(&self) -> Target {
  }
  
  impl InvocationCollectorNode for ast::Expr {
@@ -1176,7 +1202,7 @@ index 09541ae3f..cb158b763 100644
      type OutputTy = Box<ast::Expr>;
      const KIND: AstFragmentKind = AstFragmentKind::Expr;
      fn to_annotatable(self) -> Annotatable {
-@@ -2022,6 +2363,9 @@ fn as_target(&self) -> Target {
+@@ -2047,6 +2388,9 @@ fn as_target(&self) -> Target {
  
  struct OptExprTag;
  impl InvocationCollectorNode for AstNodeWrapper<Box<ast::Expr>, OptExprTag> {
@@ -1186,7 +1212,7 @@ index 09541ae3f..cb158b763 100644
      type OutputTy = Option<Box<ast::Expr>>;
      const KIND: AstFragmentKind = AstFragmentKind::OptExpr;
      fn to_annotatable(self) -> Annotatable {
-@@ -2060,6 +2404,9 @@ fn as_target(&self) -> Target {
+@@ -2085,6 +2429,9 @@ fn as_target(&self) -> Target {
  struct MethodReceiverTag;
  
  impl InvocationCollectorNode for AstNodeWrapper<ast::Expr, MethodReceiverTag> {
@@ -1196,7 +1222,7 @@ index 09541ae3f..cb158b763 100644
      type OutputTy = AstNodeWrapper<Box<ast::Expr>, MethodReceiverTag>;
      const KIND: AstFragmentKind = AstFragmentKind::MethodReceiverExpr;
      fn descr() -> &'static str {
-@@ -2179,6 +2526,16 @@ struct InvocationCollector<'a, 'b> {
+@@ -2204,6 +2551,16 @@ struct InvocationCollector<'a, 'b> {
      cx: &'a mut ExtCtxt<'b>,
      invocations: Vec<(Invocation, Option<Arc<SyntaxExtension>>)>,
      monotonic: bool,
@@ -1213,7 +1239,7 @@ index 09541ae3f..cb158b763 100644
  }
  
  impl<'a, 'b> InvocationCollector<'a, 'b> {
-@@ -2193,6 +2550,22 @@ fn cfg(&self) -> StripUnconfigured<'_> {
+@@ -2218,6 +2575,22 @@ fn cfg(&self) -> StripUnconfigured<'_> {
  
      fn collect(&mut self, fragment_kind: AstFragmentKind, kind: InvocationKind) -> AstFragment {
          let expn_id = LocalExpnId::fresh_empty();
@@ -1236,7 +1262,7 @@ index 09541ae3f..cb158b763 100644
          if matches!(kind, InvocationKind::GlobDelegation { .. }) {
              // In resolver we need to know which invocation ids are delegations early,
              // before their `ExpnData` is filled.
-@@ -2215,6 +2588,20 @@ fn collect(&mut self, fragment_kind: AstFragmentKind, kind: InvocationKind) -> A
+@@ -2240,6 +2613,20 @@ fn collect(&mut self, fragment_kind: AstFragmentKind, kind: InvocationKind) -> A
          placeholder(fragment_kind, NodeId::placeholder_from_expn_id(expn_id), vis)
      }
  
@@ -1257,7 +1283,7 @@ index 09541ae3f..cb158b763 100644
      fn collect_bang(
          &mut self,
          mac: Box<ast::MacCall>,
-@@ -2413,6 +2800,18 @@ fn expand_cfg_attr(&self, node: &mut impl HasAttrs, attr: &ast::Attribute, pos:
+@@ -2436,6 +2823,18 @@ fn expand_cfg_attr(&self, node: &mut impl HasAttrs, attr: &ast::Attribute, pos:
      }
  
      fn flat_map_node<Node: InvocationCollectorNode<OutputTy: Default>>(
@@ -1276,7 +1302,7 @@ index 09541ae3f..cb158b763 100644
          &mut self,
          mut node: Node,
      ) -> Node::OutputTy {
-@@ -2497,9 +2896,27 @@ fn flat_map_node<Node: InvocationCollectorNode<OutputTy: Default>>(
+@@ -2520,9 +2919,27 @@ fn flat_map_node<Node: InvocationCollectorNode<OutputTy: Default>>(
                      }))
                  }
                  None => {
@@ -1307,7 +1333,7 @@ index 09541ae3f..cb158b763 100644
                          Ok(output) => output,
                          Err(returned_node) => {
                              node = returned_node;
-@@ -2514,6 +2931,17 @@ fn flat_map_node<Node: InvocationCollectorNode<OutputTy: Default>>(
+@@ -2537,6 +2954,17 @@ fn flat_map_node<Node: InvocationCollectorNode<OutputTy: Default>>(
      fn visit_node<Node: InvocationCollectorNode<OutputTy: Into<Node>> + DummyAstNode>(
          &mut self,
          node: &mut Node,
@@ -1325,7 +1351,7 @@ index 09541ae3f..cb158b763 100644
      ) {
          loop {
              return match self.take_first_attr(node) {
-@@ -2559,7 +2987,10 @@ fn visit_node<Node: InvocationCollectorNode<OutputTy: Into<Node>> + DummyAstNode
+@@ -2582,7 +3010,10 @@ fn visit_node<Node: InvocationCollectorNode<OutputTy: Into<Node>> + DummyAstNode
  
  impl<'a, 'b> MutVisitor for InvocationCollector<'a, 'b> {
      fn flat_map_item(&mut self, node: Box<ast::Item>) -> SmallVec<[Box<ast::Item>; 1]> {
@@ -1337,7 +1363,7 @@ index 09541ae3f..cb158b763 100644
      }
  
      fn flat_map_assoc_item(
-@@ -2567,7 +2998,8 @@ fn flat_map_assoc_item(
+@@ -2590,7 +3021,8 @@ fn flat_map_assoc_item(
          node: Box<ast::AssocItem>,
          ctxt: AssocCtxt,
      ) -> SmallVec<[Box<ast::AssocItem>; 1]> {
@@ -1347,7 +1373,7 @@ index 09541ae3f..cb158b763 100644
              AssocCtxt::Trait => self.flat_map_node(AstNodeWrapper::new(node, TraitItemTag)),
              AssocCtxt::Impl { of_trait: false, .. } => {
                  self.flat_map_node(AstNodeWrapper::new(node, ImplItemTag))
-@@ -2575,14 +3007,19 @@ fn flat_map_assoc_item(
+@@ -2598,14 +3030,19 @@ fn flat_map_assoc_item(
              AssocCtxt::Impl { of_trait: true, .. } => {
                  self.flat_map_node(AstNodeWrapper::new(node, TraitImplItemTag))
              }
@@ -1369,7 +1395,7 @@ index 09541ae3f..cb158b763 100644
      }
  
      fn flat_map_variant(&mut self, node: ast::Variant) -> SmallVec<[ast::Variant; 1]> {
-@@ -2624,6 +3061,22 @@ fn flat_map_generic_param(
+@@ -2647,6 +3084,22 @@ fn flat_map_generic_param(
      }
  
      fn flat_map_stmt(&mut self, node: ast::Stmt) -> SmallVec<[ast::Stmt; 1]> {
@@ -1392,7 +1418,7 @@ index 09541ae3f..cb158b763 100644
          // FIXME: invocations in semicolon-less expressions positions are expanded as expressions,
          // changing that requires some compatibility measures.
          if node.is_expr() {
-@@ -2634,7 +3087,7 @@ fn flat_map_generic_param(
+@@ -2657,7 +3110,7 @@ fn flat_map_generic_param(
              // `SEMICOLON_IN_EXPRESSIONS_FROM_MACROS` lint if needed.
              // See #78991 for an investigation of treating macros in this position
              // as statements, rather than expressions, during parsing.
@@ -1401,7 +1427,7 @@ index 09541ae3f..cb158b763 100644
                  StmtKind::Expr(expr)
                      if matches!(**expr, ast::Expr { kind: ExprKind::MacCall(..), .. }) =>
                  {
-@@ -2647,9 +3100,13 @@ fn flat_map_generic_param(
+@@ -2670,9 +3123,13 @@ fn flat_map_generic_param(
                  }
                  _ => walk_flat_map_stmt(self, node),
              };
@@ -1416,7 +1442,7 @@ index 09541ae3f..cb158b763 100644
      }
  
      fn visit_crate(&mut self, node: &mut ast::Crate) {
-@@ -2657,11 +3114,15 @@ fn visit_crate(&mut self, node: &mut ast::Crate) {
+@@ -2680,11 +3137,15 @@ fn visit_crate(&mut self, node: &mut ast::Crate) {
      }
  
      fn visit_ty(&mut self, node: &mut ast::Ty) {
@@ -1434,7 +1460,7 @@ index 09541ae3f..cb158b763 100644
      }
  
      fn visit_expr(&mut self, node: &mut ast::Expr) {
-@@ -2669,7 +3130,18 @@ fn visit_expr(&mut self, node: &mut ast::Expr) {
+@@ -2692,7 +3153,18 @@ fn visit_expr(&mut self, node: &mut ast::Expr) {
          if let Some(attr) = node.attrs.first() {
              self.cfg().maybe_emit_expr_attr_err(attr);
          }
@@ -1454,7 +1480,7 @@ index 09541ae3f..cb158b763 100644
      }
  
      fn visit_method_receiver_expr(&mut self, node: &mut ast::Expr) {
-@@ -2685,7 +3157,36 @@ fn visit_block(&mut self, node: &mut ast::Block) {
+@@ -2708,7 +3180,36 @@ fn visit_block(&mut self, node: &mut ast::Block) {
              &mut self.cx.current_expansion.dir_ownership,
              DirOwnership::UnownedViaBlock,
          );
@@ -1493,35 +1519,27 @@ index 09541ae3f..cb158b763 100644
      }
  
 diff --git a/compiler/rustc_expand/src/mbe/diagnostics.rs b/compiler/rustc_expand/src/mbe/diagnostics.rs
-index 89b4aac32..43599fab7 100644
+index f7603f25b..baca3fed6 100644
 --- a/compiler/rustc_expand/src/mbe/diagnostics.rs
 +++ b/compiler/rustc_expand/src/mbe/diagnostics.rs
-@@ -49,11 +49,20 @@ pub(super) fn failed_to_match_macro(
+@@ -48,11 +48,13 @@ pub(super) fn failed_to_match_macro(
      let mut tracker = CollectTrackerAndEmitter::new(name, psess.dcx(), sp);
  
      let try_success_result = match args {
--        FailedMacro::Func => try_match_macro(psess, name, body, rules, &mut tracker),
--        FailedMacro::Attr(attr_args) => {
--            try_match_macro_attr(psess, name, attr_args, body, rules, &mut tracker)
-+        FailedMacro::Func => try_match_macro(psess, name, body, rules, false, None, &mut tracker),
-+        FailedMacro::Attr(attr_args) => try_match_macro_attr(
-+            psess,
-+            name,
-+            attr_args,
-+            body,
-+            rules,
-+            false,
-+            [None, None],
-+            &mut tracker,
-+        ),
+-        FailedMacro::Func => try_match_macro(psess, body, rules, &mut tracker),
++        FailedMacro::Func => try_match_macro(psess, body, rules, false, None, &mut tracker),
+         FailedMacro::Attr(attr_args) => {
+-            try_match_macro_attr(psess, attr_args, body, rules, &mut tracker)
++            try_match_macro_attr(psess, attr_args, body, rules, false, [None, None], &mut tracker)
++        }
 +        FailedMacro::Derive => {
-+            try_match_macro_derive(psess, name, body, rules, false, None, &mut tracker)
++            try_match_macro_derive(psess, body, rules, false, None, &mut tracker)
          }
--        FailedMacro::Derive => try_match_macro_derive(psess, name, body, rules, &mut tracker),
+-        FailedMacro::Derive => try_match_macro_derive(psess, body, rules, &mut tracker),
      };
  
      if try_success_result.is_ok() {
-@@ -123,7 +132,7 @@ pub(super) fn failed_to_match_macro(
+@@ -122,7 +124,7 @@ pub(super) fn failed_to_match_macro(
          for rule in rules {
              let MacroRule::Func { lhs, .. } = rule else { continue };
              let parser = parser_from_cx(psess, body.clone(), Recovery::Allowed);
@@ -1531,13 +1549,13 @@ index 89b4aac32..43599fab7 100644
              if let Success(_) =
                  tt_parser.parse_tt(&mut Cow::Borrowed(&parser), lhs, &mut NoopTracker)
 diff --git a/compiler/rustc_expand/src/mbe/macro_parser.rs b/compiler/rustc_expand/src/mbe/macro_parser.rs
-index 95a4ebc63..0586ce48f 100644
+index 4505bcf39..493002ea7 100644
 --- a/compiler/rustc_expand/src/mbe/macro_parser.rs
 +++ b/compiler/rustc_expand/src/mbe/macro_parser.rs
-@@ -81,6 +81,11 @@
+@@ -80,6 +80,11 @@
+ use rustc_ast::token::{self, DocComment, NonterminalKind, Token, TokenKind};
  use rustc_data_structures::fx::FxHashMap;
  use rustc_errors::{Diag, ErrorGuaranteed};
- use rustc_middle::span_bug;
 +use rustc_middle::ty::{
 +    MacroInputTokenRange, MacroMatcherCapture, MacroMatcherInputStream, MacroMatcherIterationInput,
 +    MacroMatcherKleene, MacroMatcherObservation, MacroMatcherRepetition,
@@ -1546,7 +1564,7 @@ index 95a4ebc63..0586ce48f 100644
  use rustc_parse::parser::{ParseNtResult, Parser, token_descr};
  use rustc_span::{Ident, MacroRulesNormalizedIdent, Span};
  
-@@ -104,6 +109,8 @@ pub(crate) enum MatcherLoc {
+@@ -103,6 +108,8 @@ pub(crate) enum MatcherLoc {
      Delimited,
      Sequence {
          op: KleeneOp,
@@ -1555,7 +1573,7 @@ index 95a4ebc63..0586ce48f 100644
          num_metavar_decls: usize,
          idx_first_after: usize,
          next_metavar: usize,
-@@ -185,7 +192,7 @@ fn inner(
+@@ -184,7 +191,7 @@ fn inner(
                      inner(&delimited.tts, locs, next_metavar, seq_depth);
                      locs.push(MatcherLoc::Token { token: close_token });
                  }
@@ -1564,7 +1582,7 @@ index 95a4ebc63..0586ce48f 100644
                      // We can't determine `idx_first_after` and construct the final
                      // `MatcherLoc::Sequence` until after `inner()` is called and the sequence end
                      // pieces are processed. So we push a dummy value (`Eof` is cheapest to
-@@ -209,6 +216,8 @@ fn inner(
+@@ -208,6 +215,8 @@ fn inner(
                      // Overwrite the dummy value pushed above with the proper value.
                      locs[idx_seq] = MatcherLoc::Sequence {
                          op,
@@ -1573,7 +1591,7 @@ index 95a4ebc63..0586ce48f 100644
                          num_metavar_decls: seq.num_captures,
                          idx_first_after: locs.len(),
                          next_metavar: next_metavar_orig,
-@@ -254,19 +263,411 @@ struct MatcherPos {
+@@ -253,19 +262,411 @@ struct MatcherPos {
      /// It is critical to performance that this is an `Rc`, because it gets cloned frequently when
      /// processing sequences. Mostly for sequence-ending possibilities that must be tried but end
      /// up failing.
@@ -1987,7 +2005,7 @@ index 95a4ebc63..0586ce48f 100644
          match seq_depth {
              0 => {
                  // We are not within a sequence. Just append `m`.
-@@ -311,7 +712,18 @@ pub(crate) enum ParseResult<T> {
+@@ -310,7 +711,18 @@ pub(crate) enum ParseResult<T> {
  /// A `ParseResult` where the `Success` variant contains a mapping of
  /// `MacroRulesNormalizedIdent`s to `NamedMatch`es. This represents the mapping
  /// of metavars to the token trees they bind to.
@@ -2007,7 +2025,7 @@ index 95a4ebc63..0586ce48f 100644
  
  /// Contains a mapping of `MacroRulesNormalizedIdent`s to `NamedMatch`es.
  /// This represents the mapping of metavars to the token trees they bind to.
-@@ -435,18 +847,28 @@ pub(crate) struct TtParser {
+@@ -434,18 +846,28 @@ pub(crate) struct TtParser {
  
      /// Pre-allocate an empty match array, so it can be cloned cheaply for macros with many rules
      /// that have no metavars.
@@ -2039,7 +2057,7 @@ index 95a4ebc63..0586ce48f 100644
              found_ambiguity: false,
          }
      }
-@@ -455,6 +877,30 @@ pub(super) fn has_no_remaining_items_for_step(&self) -> bool {
+@@ -454,6 +876,30 @@ pub(super) fn has_no_remaining_items_for_step(&self) -> bool {
          self.cur_mps.is_empty()
      }
  
@@ -2070,7 +2088,7 @@ index 95a4ebc63..0586ce48f 100644
      /// Process the matcher positions of `cur_mps` until it is empty. In the process, this will
      /// produce more mps in `next_mps` and `bb_mps`.
      ///
-@@ -537,7 +983,9 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
+@@ -536,7 +982,9 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
                  idx_first_after,
                  next_metavar,
                  seq_depth,
@@ -2080,7 +2098,7 @@ index 95a4ebc63..0586ce48f 100644
                  // Install an empty vec for each metavar within the sequence.
                  for metavar_idx in next_metavar..next_metavar + num_metavar_decls {
                      mp.push_match(metavar_idx, seq_depth, MatchedSeq(vec![]));
-@@ -545,11 +993,18 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
+@@ -544,11 +992,18 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
  
                  if matches!(op, KleeneOp::ZeroOrMore | KleeneOp::ZeroOrOne) {
                      // Try zero matches of this sequence, by skipping over it.
@@ -2101,7 +2119,7 @@ index 95a4ebc63..0586ce48f 100644
                  mp.idx += 1;
                  self.cur_mps.push(mp);
              }
-@@ -557,14 +1012,28 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
+@@ -556,14 +1011,28 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
                  // We are past the end of a sequence with no separator. Try ending the sequence. If
                  // that's not possible, `ending_mp` will fail quietly when it is processed next time
                  // around the loop.
@@ -2132,7 +2150,7 @@ index 95a4ebc63..0586ce48f 100644
                      mp.idx = idx_first;
                      self.cur_mps.push(mp);
                  }
-@@ -573,15 +1042,32 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
+@@ -572,15 +1041,32 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
                  // We are past the end of a sequence with a separator but we haven't seen the
                  // separator yet. Try ending the sequence. If that's not possible, `ending_mp` will
                  // fail quietly when it is processed next time around the loop.
@@ -2167,7 +2185,7 @@ index 95a4ebc63..0586ce48f 100644
                      mp.idx += 1;
                      self.next_mps.push(mp);
                  }
-@@ -592,7 +1078,7 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
+@@ -591,7 +1077,7 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
                  mp.idx = idx_first;
                  self.cur_mps.push(mp);
              }
@@ -2176,7 +2194,7 @@ index 95a4ebc63..0586ce48f 100644
                  // Built-in nonterminals never start with these tokens, so we can eliminate them
                  // from consideration. We use the span of the metavariable declaration to determine
                  // any edition-specific matching behavior for non-terminals.
-@@ -613,10 +1099,16 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
+@@ -612,10 +1098,16 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
  
                  // We use the span of the metavariable declaration to determine any
                  // edition-specific matching behavior for non-terminals.
@@ -2193,7 +2211,7 @@ index 95a4ebc63..0586ce48f 100644
                  mp.push_match(next_metavar, seq_depth, MatchedSingle(nt));
  
                  mp.idx += 1;
-@@ -638,8 +1130,28 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
+@@ -637,8 +1129,28 @@ fn match_one<'matcher, T: Tracker<'matcher>>(
                      return result;
                  }
  
@@ -2224,7 +2242,7 @@ index 95a4ebc63..0586ce48f 100644
              }
          }
  
-@@ -697,7 +1209,14 @@ pub(super) fn parse_tt<'matcher, T: Tracker<'matcher>>(
+@@ -696,7 +1208,14 @@ pub(super) fn parse_tt<'matcher, T: Tracker<'matcher>>(
          // possible next positions into `next_mps`. After some post-processing, the contents of
          // `next_mps` replenish `cur_mps` and we start over again.
          self.cur_mps.clear();
@@ -2240,7 +2258,7 @@ index 95a4ebc63..0586ce48f 100644
  
          loop {
              assert!(!self.cur_mps.is_empty());
-@@ -748,3 +1267,69 @@ fn nameize<I: Iterator<Item = NamedMatch>>(
+@@ -744,3 +1263,69 @@ fn nameize<I: Iterator<Item = NamedMatch>>(
          ret_val
      }
  }
@@ -2311,7 +2329,7 @@ index 95a4ebc63..0586ce48f 100644
 +    }
 +}
 diff --git a/compiler/rustc_expand/src/mbe/macro_rules.rs b/compiler/rustc_expand/src/mbe/macro_rules.rs
-index 29a06bb24..35ce7effb 100644
+index e2b5f4310..d4c1fbe13 100644
 --- a/compiler/rustc_expand/src/mbe/macro_rules.rs
 +++ b/compiler/rustc_expand/src/mbe/macro_rules.rs
 @@ -7,7 +7,7 @@
@@ -2481,11 +2499,11 @@ index 29a06bb24..35ce7effb 100644
              bindings,
              matched_rule_bindings,
          }
-@@ -259,8 +333,26 @@ pub fn expand_derive(
+@@ -259,8 +333,18 @@ pub fn expand_derive(
              trace_macros_note(&mut cx.expansions, sp, msg);
          }
  
--        match try_match_macro_derive(psess, name, body, rules, &mut NoopTracker) {
+-        match try_match_macro_derive(psess, body, rules, &mut NoopTracker) {
 -            Ok((rule_index, rule, named_matches)) => {
 +        let is_local = is_defined_in_current_crate(self.node_id);
 +        let observe =
@@ -2496,29 +2514,21 @@ index 29a06bb24..35ce7effb 100644
 +        let empty_point = observe
 +            .then(|| cx.resolver.declarative_macro_input_empty_point(cx.current_expansion.id, 0))
 +            .flatten();
-+        match try_match_macro_derive(
-+            psess,
-+            name,
-+            body,
-+            rules,
-+            observe,
-+            empty_point,
-+            &mut NoopTracker,
-+        ) {
++        match try_match_macro_derive(psess, body, rules, observe, empty_point, &mut NoopTracker) {
 +            Ok((rule_index, rule, mut matched)) => {
 +                attach_parent_output(&mut matched, 0, parent_output);
                  let MacroRule::Derive { rhs, .. } = rule else {
                      panic!("try_match_macro_derive returned non-derive rule");
                  };
-@@ -269,15 +361,16 @@ pub fn expand_derive(
+@@ -269,15 +353,16 @@ pub fn expand_derive(
                  };
  
                  let id = cx.current_expansion.id;
 -                let tts = transcribe(psess, &named_matches, rhs, *rhs_span, self.transparency, id)
--                    .map_err(|e| e.emit())?;
+-                    .map_err(|e| e.emit_err())?;
 +                let (tts, observation) =
 +                    transcribe(psess, &matched, rhs, *rhs_span, self.transparency, id)
-+                        .map_err(|e| e.emit())?;
++                        .map_err(|e| e.emit_err())?;
  
                  if cx.trace_macros() {
                      let msg = format!("to `{}`", pprust::tts_to_string(&tts));
@@ -2530,7 +2540,7 @@ index 29a06bb24..35ce7effb 100644
                      cx.resolver.record_macro_rule_usage(
                          self.node_id,
                          rule_index,
-@@ -285,6 +378,17 @@ pub fn expand_derive(
+@@ -285,6 +370,17 @@ pub fn expand_derive(
                      );
                  }
  
@@ -2548,7 +2558,7 @@ index 29a06bb24..35ce7effb 100644
                  Ok(tts)
              }
              Err(CanRetry::No(guar)) => Err(guar),
-@@ -320,6 +424,7 @@ fn expand<'cx, 'a: 'cx>(
+@@ -320,6 +416,7 @@ fn expand<'cx, 'a: 'cx>(
              self.node_id,
              self.name,
              self.transparency,
@@ -2556,7 +2566,7 @@ index 29a06bb24..35ce7effb 100644
              input,
              &self.rules,
              self.on_unmatched_args.as_ref(),
-@@ -353,6 +458,7 @@ fn expand_with_safety(
+@@ -353,6 +450,7 @@ fn expand_with_safety(
              self.node_id,
              self.name,
              self.transparency,
@@ -2564,7 +2574,7 @@ index 29a06bb24..35ce7effb 100644
              safety,
              args,
              body,
-@@ -454,6 +560,7 @@ fn expand_macro<'cx, 'a: 'cx>(
+@@ -454,6 +552,7 @@ fn expand_macro<'cx, 'a: 'cx>(
      node_id: NodeId,
      name: Ident,
      transparency: Transparency,
@@ -2572,11 +2582,11 @@ index 29a06bb24..35ce7effb 100644
      arg: TokenStream,
      rules: &'a [MacroRule],
      on_unmatched_args: Option<&Directive>,
-@@ -466,10 +573,20 @@ fn expand_macro<'cx, 'a: 'cx>(
+@@ -466,10 +565,20 @@ fn expand_macro<'cx, 'a: 'cx>(
      }
  
      // Track nothing for the best performance.
--    let try_success_result = try_match_macro(psess, name, &arg, rules, &mut NoopTracker);
+-    let try_success_result = try_match_macro(psess, &arg, rules, &mut NoopTracker);
 +    let is_local = is_defined_in_current_crate(node_id);
 +    let observe = is_local && macro_rules && cx.resolver.observe_declarative_macro_expansions();
 +    let parent_output = observe
@@ -2586,7 +2596,7 @@ index 29a06bb24..35ce7effb 100644
 +        .then(|| cx.resolver.declarative_macro_input_empty_point(cx.current_expansion.id, 0))
 +        .flatten();
 +    let try_success_result =
-+        try_match_macro(psess, name, &arg, rules, observe, empty_point, &mut NoopTracker);
++        try_match_macro(psess, &arg, rules, observe, empty_point, &mut NoopTracker);
  
      match try_success_result {
 -        Ok((rule_index, rule, named_matches)) => {
@@ -2595,14 +2605,14 @@ index 29a06bb24..35ce7effb 100644
              let MacroRule::Func { lhs, rhs, .. } = rule else {
                  panic!("try_match_macro returned non-func rule");
              };
-@@ -480,24 +597,35 @@ fn expand_macro<'cx, 'a: 'cx>(
+@@ -480,24 +589,35 @@ fn expand_macro<'cx, 'a: 'cx>(
  
              // rhs has holes ( `$id` and `$(...)` that need filled)
              let id = cx.current_expansion.id;
 -            let tts = match transcribe(psess, &named_matches, rhs, *rhs_span, transparency, id) {
 -                Ok(tts) => tts,
 -                Err(err) => {
--                    let guar = err.emit();
+-                    let guar = err.emit_err();
 -                    return DummyResult::any(arm_span, guar);
 -                }
 -            };
@@ -2610,7 +2620,7 @@ index 29a06bb24..35ce7effb 100644
 +                match transcribe(psess, &matched, rhs, *rhs_span, transparency, id) {
 +                    Ok(result) => result,
 +                    Err(err) => {
-+                        let guar = err.emit();
++                        let guar = err.emit_err();
 +                        return DummyResult::any(arm_span, guar);
 +                    }
 +                };
@@ -2639,7 +2649,7 @@ index 29a06bb24..35ce7effb 100644
              // Let the context choose how to interpret the result. Weird, but useful for X-macros.
              Box::new(ParserAnyMacro::from_tts(cx, tts, sp, arm_span, is_local, name, rules, lhs))
          }
-@@ -532,6 +660,7 @@ fn expand_macro_attr(
+@@ -532,6 +652,7 @@ fn expand_macro_attr(
      node_id: NodeId,
      name: Ident,
      transparency: Transparency,
@@ -2647,7 +2657,7 @@ index 29a06bb24..35ce7effb 100644
      safety: Safety,
      args: TokenStream,
      body: TokenStream,
-@@ -542,6 +671,21 @@ fn expand_macro_attr(
+@@ -542,6 +663,21 @@ fn expand_macro_attr(
      // Macros defined in the current crate have a real node id,
      // whereas macros from an external crate have a dummy id.
      let is_local = node_id != DUMMY_NODE_ID;
@@ -2669,38 +2679,30 @@ index 29a06bb24..35ce7effb 100644
  
      if !is_local && !cx.ecfg.features.macro_attr() {
          feature_err(cx.sess, sym::macro_attr, sp, "`macro_rules!` attributes are unstable").emit();
-@@ -557,8 +701,19 @@ fn expand_macro_attr(
+@@ -557,8 +693,11 @@ fn expand_macro_attr(
      }
  
      // Track nothing for the best performance.
--    match try_match_macro_attr(psess, name, &args, &body, rules, &mut NoopTracker) {
+-    match try_match_macro_attr(psess, &args, &body, rules, &mut NoopTracker) {
 -        Ok((i, rule, named_matches)) => {
-+    match try_match_macro_attr(
-+        psess,
-+        name,
-+        &args,
-+        &body,
-+        rules,
-+        observe,
-+        empty_points,
-+        &mut NoopTracker,
-+    ) {
++    match try_match_macro_attr(psess, &args, &body, rules, observe, empty_points, &mut NoopTracker)
++    {
 +        Ok((i, rule, mut matched)) => {
 +            attach_parent_output(&mut matched, 0, args_parent_output);
 +            attach_parent_output(&mut matched, 1, body_parent_output);
              let MacroRule::Attr { rhs, unsafe_rule, .. } = rule else {
                  panic!("try_macro_match_attr returned non-attr rule");
              };
-@@ -580,7 +735,7 @@ fn expand_macro_attr(
+@@ -580,7 +719,7 @@ fn expand_macro_attr(
              }
  
              let id = cx.current_expansion.id;
 -            let tts = transcribe(psess, &named_matches, rhs, *rhs_span, transparency, id)
 +            let (tts, observation) = transcribe(psess, &matched, rhs, *rhs_span, transparency, id)
-                 .map_err(|e| e.emit())?;
+                 .map_err(|e| e.emit_err())?;
  
              if cx.trace_macros() {
-@@ -592,6 +747,17 @@ fn expand_macro_attr(
+@@ -592,6 +731,17 @@ fn expand_macro_attr(
                  cx.resolver.record_macro_rule_usage(node_id, i, cx.current_expansion.id);
              }
  
@@ -2718,8 +2720,8 @@ index 29a06bb24..35ce7effb 100644
              Ok(tts)
          }
          Err(CanRetry::No(guar)) => Err(guar),
-@@ -628,8 +794,10 @@ pub(super) fn try_match_macro<'matcher, T: Tracker<'matcher>>(
-     name: Ident,
+@@ -627,8 +777,10 @@ pub(super) fn try_match_macro<'matcher, T: Tracker<'matcher>>(
+     psess: &ParseSess,
      arg: &TokenStream,
      rules: &'matcher [MacroRule],
 +    observe: bool,
@@ -2730,7 +2732,7 @@ index 29a06bb24..35ce7effb 100644
      // We create a base parser that can be used for the "black box" parts.
      // Every iteration needs a fresh copy of that parser. However, the parser
      // is not mutated on many of the iterations, particularly when dealing with
-@@ -649,9 +817,10 @@ pub(super) fn try_match_macro<'matcher, T: Tracker<'matcher>>(
+@@ -648,9 +800,10 @@ pub(super) fn try_match_macro<'matcher, T: Tracker<'matcher>>(
      // hacky, but speeds up the `html5ever` benchmark significantly. (Issue
      // 68836 suggests a more comprehensive but more complex change to deal with
      // this situation.)
@@ -2743,7 +2745,7 @@ index 29a06bb24..35ce7effb 100644
      for (i, rule) in rules.iter().enumerate() {
          let MacroRule::Func { lhs, .. } = rule else { continue };
          let _tracing_span = trace_span!("Matching arm", %i);
-@@ -663,17 +832,22 @@ pub(super) fn try_match_macro<'matcher, T: Tracker<'matcher>>(
+@@ -662,17 +815,22 @@ pub(super) fn try_match_macro<'matcher, T: Tracker<'matcher>>(
          let mut gated_spans_snapshot = mem::take(&mut *psess.gated_spans.spans.borrow_mut());
  
          track.prepare(WhichMatcher::FOR_FUNC, lhs);
@@ -2769,7 +2771,7 @@ index 29a06bb24..35ce7effb 100644
              }
              Failure => {
                  trace!("Failed to match arm, trying the next one");
-@@ -709,23 +883,30 @@ pub(super) fn try_match_macro_attr<'matcher, T: Tracker<'matcher>>(
+@@ -707,23 +865,30 @@ pub(super) fn try_match_macro_attr<'matcher, T: Tracker<'matcher>>(
      attr_args: &TokenStream,
      attr_body: &TokenStream,
      rules: &'matcher [MacroRule],
@@ -2807,7 +2809,7 @@ index 29a06bb24..35ce7effb 100644
              Failure => {
                  mem::swap(&mut gated_spans_snapshot, &mut psess.gated_spans.spans.borrow_mut());
                  continue;
-@@ -734,16 +915,54 @@ pub(super) fn try_match_macro_attr<'matcher, T: Tracker<'matcher>>(
+@@ -732,16 +897,54 @@ pub(super) fn try_match_macro_attr<'matcher, T: Tracker<'matcher>>(
              ErrorReported(guar) => return Err(CanRetry::No(guar)),
          };
  
@@ -2866,8 +2868,8 @@ index 29a06bb24..35ce7effb 100644
              }
              Failure => {
                  mem::swap(&mut gated_spans_snapshot, &mut psess.gated_spans.spans.borrow_mut())
-@@ -765,24 +984,32 @@ pub(super) fn try_match_macro_derive<'matcher, T: Tracker<'matcher>>(
-     name: Ident,
+@@ -762,24 +965,32 @@ pub(super) fn try_match_macro_derive<'matcher, T: Tracker<'matcher>>(
+     psess: &ParseSess,
      body: &TokenStream,
      rules: &'matcher [MacroRule],
 +    observe: bool,
@@ -2905,7 +2907,7 @@ index 29a06bb24..35ce7effb 100644
              }
              Failure => {
                  mem::swap(&mut gated_spans_snapshot, &mut psess.gated_spans.spans.borrow_mut())
-@@ -1901,3 +2128,51 @@ pub(super) fn parser_from_cx(
+@@ -1898,3 +2109,51 @@ pub(super) fn parser_from_cx(
      tts.desugar_doc_comments();
      Parser::new(psess, tts, rustc_parse::MACRO_ARGUMENTS).recovery(recovery)
  }
@@ -2932,7 +2934,7 @@ index 29a06bb24..35ce7effb 100644
 +        let mut cursor = TokenCursor::new(tts.clone());
 +        let mut spans = Vec::new();
 +        loop {
-+            let (token, _) = cursor.next();
++            let (token, _) = cursor.next_and_bump();
 +            if token.kind == token::Eof {
 +                break;
 +            }
@@ -2958,7 +2960,7 @@ index 29a06bb24..35ce7effb 100644
 +    (Parser::new(psess, tts, rustc_parse::MACRO_ARGUMENTS).recovery(recovery), spans, boundaries)
 +}
 diff --git a/compiler/rustc_expand/src/mbe/transcribe.rs b/compiler/rustc_expand/src/mbe/transcribe.rs
-index eabec05cd..d341f2925 100644
+index 8d036972a..8a5b7465e 100644
 --- a/compiler/rustc_expand/src/mbe/transcribe.rs
 +++ b/compiler/rustc_expand/src/mbe/transcribe.rs
 @@ -1,12 +1,21 @@
@@ -2966,7 +2968,7 @@ index eabec05cd..d341f2925 100644
 +use std::ops::Range;
  
  use rustc_ast::token::{
-     self, Delimiter, IdentIsRaw, InvisibleOrigin, Lit, LitKind, MetaVarKind, Token, TokenKind,
+     self, Delimiter, IdentKind, InvisibleOrigin, Lit, LitKind, MetaVarKind, Token, TokenKind,
  };
 -use rustc_ast::tokenstream::{DelimSpacing, DelimSpan, Spacing, TokenStream, TokenTree};
 +use rustc_ast::tokenstream::{
@@ -3296,7 +3298,7 @@ index eabec05cd..d341f2925 100644
  }
  
  impl<'psess> TranscrCtx<'psess, '_> {
-@@ -111,16 +403,21 @@ struct Frame<'a> {
+@@ -120,16 +412,21 @@ struct Frame<'a> {
  }
  
  enum FrameKind {
@@ -3322,7 +3324,7 @@ index eabec05cd..d341f2925 100644
          }
      }
  
-@@ -128,11 +425,205 @@ fn new_sequence(
+@@ -137,11 +434,205 @@ fn new_sequence(
          src: &'a mbe::SequenceRepetition,
          sep: Option<Token>,
          kleene_op: KleeneOp,
@@ -3529,7 +3531,7 @@ index eabec05cd..d341f2925 100644
  impl<'a> Iterator for Frame<'a> {
      type Item = &'a mbe::TokenTree;
  
-@@ -165,29 +656,69 @@ fn next(&mut self) -> Option<&'a mbe::TokenTree> {
+@@ -174,29 +665,69 @@ fn next(&mut self) -> Option<&'a mbe::TokenTree> {
  /// Along the way, we do some additional error checking.
  pub(super) fn transcribe<'a>(
      psess: &'a ParseSess,
@@ -3580,7 +3582,7 @@ index eabec05cd..d341f2925 100644
      let mut tscx = TranscrCtx {
          psess,
          interp,
-         marker: Marker { expand_id, transparency, cache: Default::default() },
+         marker: Marker { expand_id, transparency, cache: None, fallback_cache: Default::default() },
          repeats: Vec::new(),
 +        repeat_components: Vec::new(),
 +        repeat_matchers: Vec::new(),
@@ -3603,7 +3605,7 @@ index eabec05cd..d341f2925 100644
      };
  
      loop {
-@@ -198,32 +729,49 @@ pub(super) fn transcribe<'a>(
+@@ -207,32 +738,49 @@ pub(super) fn transcribe<'a>(
  
              // Otherwise, if we have just reached the end of a sequence and we can keep repeating,
              // go back to the beginning of the sequence.
@@ -3658,7 +3660,7 @@ index eabec05cd..d341f2925 100644
                      // Hack to force-insert a space after `]` in certain case.
                      // See discussion of the `hex-literal` crate in #114571.
                      if delim == Delimiter::Bracket {
-@@ -231,14 +779,82 @@ pub(super) fn transcribe<'a>(
+@@ -240,14 +788,82 @@ pub(super) fn transcribe<'a>(
                      }
                      if tscx.result_stack.is_empty() {
                          // No results left to compute! We are back at the top-level.
@@ -3742,7 +3744,7 @@ index eabec05cd..d341f2925 100644
                  }
              }
              continue;
-@@ -249,17 +865,20 @@ pub(super) fn transcribe<'a>(
+@@ -258,17 +874,20 @@ pub(super) fn transcribe<'a>(
          match tree {
              // Replace the sequence with its expansion.
              seq @ mbe::TokenTree::Sequence(_, seq_rep) => {
@@ -3766,7 +3768,7 @@ index eabec05cd..d341f2925 100644
              }
  
              // If we are entering a new delimiter, we push its contents to the `stack` to be
-@@ -268,21 +887,30 @@ pub(super) fn transcribe<'a>(
+@@ -277,21 +896,30 @@ pub(super) fn transcribe<'a>(
              // jump back out of the Delimited, pop the result_stack and add the new results back to
              // the previous results (from outside the Delimited).
              &mbe::TokenTree::Delimited(mut span, ref spacing, ref delimited) => {
@@ -3798,7 +3800,7 @@ index eabec05cd..d341f2925 100644
              }
  
              // There should be no meta-var declarations in the invocation of a macro.
-@@ -298,6 +926,7 @@ fn transcribe_sequence<'tx, 'itp>(
+@@ -307,6 +935,7 @@ fn transcribe_sequence<'tx, 'itp>(
      seq_rep: &'itp mbe::SequenceRepetition,
      // Used only for better diagnostics in the face of typos.
      interp: &FxHashMap<MacroRulesNormalizedIdent, NamedMatch>,
@@ -3806,7 +3808,7 @@ index eabec05cd..d341f2925 100644
  ) -> PResult<'tx, ()> {
      let dcx = tscx.psess.dcx();
  
-@@ -393,11 +1022,49 @@ fn transcribe_sequence<'tx, 'itp>(
+@@ -402,11 +1031,49 @@ fn transcribe_sequence<'tx, 'itp>(
                  // 0 is the initial counter (we have done 0 repetitions so far). `len`
                  // is the total number of repetitions we should generate.
                  tscx.repeats.push((0, len));
@@ -3857,7 +3859,7 @@ index eabec05cd..d341f2925 100644
              }
          }
      }
-@@ -425,6 +1092,7 @@ fn transcribe_metavar<'tx>(
+@@ -434,6 +1101,7 @@ fn transcribe_metavar<'tx>(
      tscx: &mut TranscrCtx<'tx, '_>,
      mut sp: Span,
      mut original_ident: Ident,
@@ -3865,7 +3867,7 @@ index eabec05cd..d341f2925 100644
  ) -> PResult<'tx, ()> {
      let dcx = tscx.psess.dcx();
  
-@@ -435,7 +1103,15 @@ fn transcribe_metavar<'tx>(
+@@ -444,7 +1112,15 @@ fn transcribe_metavar<'tx>(
          tscx.marker.mark_span(&mut sp);
          tscx.marker.mark_span(&mut original_ident.span);
          tscx.result.push(TokenTree::token_joint_hidden(token::Dollar, sp));
@@ -3881,7 +3883,7 @@ index eabec05cd..d341f2925 100644
          return Ok(());
      };
  
-@@ -444,13 +1120,27 @@ fn transcribe_metavar<'tx>(
+@@ -453,13 +1129,27 @@ fn transcribe_metavar<'tx>(
          return Err(dcx.create_err(MacroVarStillRepeating { span: sp, ident }));
      };
  
@@ -3910,7 +3912,7 @@ index eabec05cd..d341f2925 100644
  ) -> PResult<'tx, ()> {
      // We wrap the tokens in invisible delimiters, unless they are already wrapped
      // in invisible delimiters with the same `MetaVarKind`. Because some proc
-@@ -576,6 +1266,23 @@ fn transcribe_pnr<'tx>(
+@@ -585,6 +1275,23 @@ fn transcribe_pnr<'tx>(
          }
      };
  
@@ -3934,7 +3936,7 @@ index eabec05cd..d341f2925 100644
      tscx.result.push(tt);
      Ok(())
  }
-@@ -585,7 +1292,14 @@ fn transcribe_metavar_expr<'tx>(
+@@ -594,7 +1301,14 @@ fn transcribe_metavar_expr<'tx>(
      tscx: &mut TranscrCtx<'tx, '_>,
      dspan: DelimSpan,
      expr: &MetaVarExpr,
@@ -3948,8 +3950,8 @@ index eabec05cd..d341f2925 100644
 +    }
      let dcx = tscx.psess.dcx();
      let tt = match *expr {
-         MetaVarExpr::Concat(ref elements) => metavar_expr_concat(tscx, dspan, elements)?,
-@@ -621,6 +1335,10 @@ fn transcribe_metavar_expr<'tx>(
+         MetaVarExpr::ConcatIdent(ref elements) => metavar_expr_concat_ident(tscx, dspan, elements)?,
+@@ -631,6 +1345,10 @@ fn transcribe_metavar_expr<'tx>(
              }
          },
      };
@@ -3960,7 +3962,7 @@ index eabec05cd..d341f2925 100644
      tscx.result.push(tt);
      Ok(())
  }
-@@ -816,7 +1534,7 @@ fn with(self, other: LockstepIterSize) -> LockstepIterSize {
+@@ -853,7 +1571,7 @@ fn with(self, other: LockstepIterSize) -> LockstepIterSize {
              LockstepIterSize::Unconstrained => other,
              LockstepIterSize::Contradiction(_) => self,
              LockstepIterSize::Constraint(l_len, l_id) => match other {
@@ -3969,7 +3971,7 @@ index eabec05cd..d341f2925 100644
                  LockstepIterSize::Contradiction(_) => other,
                  LockstepIterSize::Constraint(r_len, _) if l_len == r_len => self,
                  LockstepIterSize::Constraint(r_len, r_id) => {
-@@ -888,6 +1606,80 @@ fn lockstep_iter_size(
+@@ -925,6 +1643,80 @@ fn lockstep_iter_size(
      }
  }
  
@@ -4050,7 +4052,7 @@ index eabec05cd..d341f2925 100644
  /// Used solely by the `count` meta-variable expression, counts the outermost repetitions at a
  /// given optional nested depth.
  ///
-@@ -1048,3 +1840,345 @@ fn extract_symbol_from_pnr<'a>(
+@@ -1085,3 +1877,345 @@ fn extract_symbol_from_pnr<'a>(
              .with_span(span_err)),
      }
  }
@@ -4397,10 +4399,10 @@ index eabec05cd..d341f2925 100644
 +    }
 +}
 diff --git a/compiler/rustc_interface/src/interface.rs b/compiler/rustc_interface/src/interface.rs
-index d691c04e5..a5ec7f9d8 100644
+index 85623c8eb..7b755c41a 100644
 --- a/compiler/rustc_interface/src/interface.rs
 +++ b/compiler/rustc_interface/src/interface.rs
-@@ -336,6 +336,10 @@ pub struct Config {
+@@ -344,6 +344,10 @@ pub struct Config {
      /// mutates compiler state or loads them into the compiler process.
      pub proc_macro_load_guard: Option<ProcMacroLoadGuard>,
  
@@ -4408,30 +4410,30 @@ index d691c04e5..a5ec7f9d8 100644
 +    /// declarative macro expansions.
 +    pub observe_declarative_macro_expansions: bool,
 +
-     pub lint_caps: FxHashMap<lint::LintId, lint::Level>,
+     pub lint_caps: FxHashMap<LintId, Level>,
  
      /// This is a callback from the driver that is called when [`ParseSess`] is created.
-@@ -421,6 +425,7 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
+@@ -448,6 +452,7 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
  
              let external_resource_guard = config.external_resource_guard;
              let proc_macro_load_guard = config.proc_macro_load_guard;
 +            let observe_declarative_macro_expansions = config.observe_declarative_macro_expansions;
              let mut sess = rustc_session::build_session(
-                 config.opts,
-                 CompilerIO {
-@@ -437,6 +442,7 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
+                 early_sess,
+                 codegen_backend_init,
+@@ -463,6 +468,7 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
              );
              sess.external_resource_guard = external_resource_guard;
              sess.proc_macro_load_guard = proc_macro_load_guard;
 +            sess.observe_declarative_macro_expansions = observe_declarative_macro_expansions;
  
-             let codegen_backend = match config.make_codegen_backend {
-                 None => util::get_codegen_backend(
+             let target_config = codegen_backend.target_config(&sess);
+ 
 diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
-index 2563b0408..789a713a3 100644
+index 0555db2d7..a76b04089 100644
 --- a/compiler/rustc_middle/src/ty/mod.rs
 +++ b/compiler/rustc_middle/src/ty/mod.rs
-@@ -338,6 +338,14 @@ pub enum MacroImplementationKind {
+@@ -265,6 +265,14 @@ pub enum MacroImplementationKind {
      GlobDelegation,
  }
  
@@ -4446,7 +4448,7 @@ index 2563b0408..789a713a3 100644
  #[derive(Clone, Copy, Debug, Eq, PartialEq, StableHash)]
  pub enum MacroImportKind {
      Single,
-@@ -386,10 +394,196 @@ pub struct MacroInvocationOrigin {
+@@ -313,10 +321,196 @@ pub struct MacroInvocationOrigin {
      ///
      /// This is `None` for macros other than local `macro_rules!` definitions.
      pub selected_macro_rule: Option<MacroRuleSelection>,
@@ -4644,7 +4646,7 @@ index 2563b0408..789a713a3 100644
  pub struct DeriveOutputInfluence {
      pub target_expansion: ExpnId,
 diff --git a/compiler/rustc_parse/src/parser/attr.rs b/compiler/rustc_parse/src/parser/attr.rs
-index fae58c299..26bc22585 100644
+index 4d6255aa0..1696e2ab9 100644
 --- a/compiler/rustc_parse/src/parser/attr.rs
 +++ b/compiler/rustc_parse/src/parser/attr.rs
 @@ -10,7 +10,7 @@
@@ -4843,10 +4845,10 @@ index fe34d9951..d333b52ee 100644
  
          assert!(tokens_used); // check we didn't create `tokens` unnecessarily
 diff --git a/compiler/rustc_parse/src/parser/expr.rs b/compiler/rustc_parse/src/parser/expr.rs
-index 3e03730ab..88dd4be3e 100644
+index a5c31672a..fd68f60e1 100644
 --- a/compiler/rustc_parse/src/parser/expr.rs
 +++ b/compiler/rustc_parse/src/parser/expr.rs
-@@ -1699,6 +1699,7 @@ fn parse_expr_array_or_repeat(&mut self, close: ExpTokenPair) -> PResult<'a, Box
+@@ -1539,6 +1539,7 @@ fn parse_expr_array_or_repeat(&mut self, close: ExpTokenPair) -> PResult<'a, Box
      }
  
      fn parse_expr_path_start(&mut self) -> PResult<'a, Box<Expr>> {
@@ -4854,7 +4856,7 @@ index 3e03730ab..88dd4be3e 100644
          let maybe_eq_tok = self.prev_token;
          let (qself, path) = if self.eat_lt() {
              let lt_span = self.prev_token.span;
-@@ -1730,6 +1731,7 @@ fn parse_expr_path_start(&mut self) -> PResult<'a, Box<Expr>> {
+@@ -1571,6 +1572,7 @@ fn parse_expr_path_start(&mut self) -> PResult<'a, Box<Expr>> {
              }
              let lo = path.span;
              let mac = Box::new(MacCall { path, args: self.parse_delim_args()? });
@@ -4863,10 +4865,10 @@ index 3e03730ab..88dd4be3e 100644
          } else if self.check(exp!(OpenBrace))
              && let Some(expr) = self.maybe_parse_struct_expr(&qself, &path)
 diff --git a/compiler/rustc_parse/src/parser/item.rs b/compiler/rustc_parse/src/parser/item.rs
-index 1306f1fcf..8600ee51a 100644
+index 3ec86dfac..54e6fb1b9 100644
 --- a/compiler/rustc_parse/src/parser/item.rs
 +++ b/compiler/rustc_parse/src/parser/item.rs
-@@ -584,6 +584,7 @@ fn parse_item_builtin(&mut self) -> PResult<'a, Option<ItemKind>> {
+@@ -602,6 +602,7 @@ fn parse_item_builtin(&mut self) -> PResult<'a, Option<ItemKind>> {
  
      /// Parses an item macro, e.g., `item!();`.
      fn parse_item_macro(&mut self, vis: &Visibility) -> PResult<'a, MacCall> {
@@ -4874,7 +4876,7 @@ index 1306f1fcf..8600ee51a 100644
          let path = self.parse_path(PathStyle::Mod)?; // `foo::bar`
          self.expect(exp!(Bang))?; // `!`
          match self.parse_delim_args() {
-@@ -591,6 +592,7 @@ fn parse_item_macro(&mut self, vis: &Visibility) -> PResult<'a, MacCall> {
+@@ -609,6 +610,7 @@ fn parse_item_macro(&mut self, vis: &Visibility) -> PResult<'a, MacCall> {
              Ok(args) => {
                  self.eat_semi_for_macro_if_needed(&args, Some(&path));
                  self.complain_if_pub_macro(vis, false);
@@ -4882,15 +4884,15 @@ index 1306f1fcf..8600ee51a 100644
                  Ok(MacCall { path, args })
              }
  
-@@ -1318,6 +1320,7 @@ fn parse_type_alias(&mut self, defaultness: Defaultness) -> PResult<'a, ItemKind
-     ///            PATH [`as` IDENT]
-     /// ```
-     fn parse_use_tree(&mut self) -> PResult<'a, UseTree> {
+@@ -1339,6 +1341,7 @@ fn parse_use_tree<'b>(
+         use_token_span: Span,
+         use_path: Option<&'b UsePathList<'b>>,
+     ) -> PResult<'a, UseTree> {
 +        let observed = super::begin_observed_use_tree(self.observer_token_stream_pos());
          let lo = self.token.span;
  
          let mut prefix = ast::Path { segments: ThinVec::new(), span: lo.shrink_to_lo() };
-@@ -1354,7 +1357,9 @@ fn parse_use_tree(&mut self) -> PResult<'a, UseTree> {
+@@ -1376,7 +1379,9 @@ fn parse_use_tree<'b>(
                  }
              };
  
@@ -4902,11 +4904,11 @@ index 1306f1fcf..8600ee51a 100644
  
      /// Parses `*` or `{...}`.
 diff --git a/compiler/rustc_parse/src/parser/mod.rs b/compiler/rustc_parse/src/parser/mod.rs
-index c67f220e8..9e79bf289 100644
+index 50ded81e3..fb664231e 100644
 --- a/compiler/rustc_parse/src/parser/mod.rs
 +++ b/compiler/rustc_parse/src/parser/mod.rs
 @@ -30,7 +30,8 @@
-     self, IdentIsRaw, InvisibleOrigin, MetaVarKind, NtExprKind, NtPatKind, Token, TokenKind,
+     self, IdentKind, InvisibleOrigin, MetaVarKind, NtExprKind, NtPatKind, Token, TokenKind,
  };
  use rustc_ast::tokenstream::{
 -    ParserRange, ParserReplacement, Spacing, TokenCursor, TokenStream, TokenTree, WithTokens,
@@ -4915,7 +4917,7 @@ index c67f220e8..9e79bf289 100644
  };
  use rustc_ast::util::case::Case;
  use rustc_ast::util::classify;
-@@ -145,9 +146,187 @@ enum BlockMode {
+@@ -149,9 +150,187 @@ enum BlockMode {
  #[derive(Clone, Copy, Debug, PartialEq)]
  pub enum ForceCollect {
      Yes,
@@ -5103,7 +5105,7 @@ index c67f220e8..9e79bf289 100644
  /// Whether to accept `const { ... }` as a shorthand for `const _: () = const { ... }`.
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  pub enum AllowConstBlockItems {
-@@ -1411,7 +1590,10 @@ pub fn parse_token_tree(&mut self) -> TokenTree {
+@@ -1403,7 +1582,10 @@ pub fn parse_token_tree(&mut self) -> TokenTree {
              // i.e. at depth `d - 1`.
              let target_depth = self.token_cursor.depth() - 1;
  
@@ -5115,7 +5117,7 @@ index c67f220e8..9e79bf289 100644
                  // We are not capturing tokens, so skip to the end of the
                  // delimited sequence. This is a perf win when dealing with
                  // declarative macros that pass large `tt` fragments through
-@@ -1729,6 +1911,11 @@ pub fn approx_token_stream_pos(&self) -> u32 {
+@@ -1721,6 +1903,11 @@ pub fn approx_token_stream_pos(&self) -> u32 {
          self.num_bump_calls
      }
  
@@ -5128,10 +5130,10 @@ index c67f220e8..9e79bf289 100644
      /// the interpolated token refers. For all other tokens this is just a
      /// regular span. It is particularly important to use this for identifiers
 diff --git a/compiler/rustc_parse/src/parser/pat.rs b/compiler/rustc_parse/src/parser/pat.rs
-index d017a27e8..329d6730f 100644
+index 1ab07a626..d7ce300af 100644
 --- a/compiler/rustc_parse/src/parser/pat.rs
 +++ b/compiler/rustc_parse/src/parser/pat.rs
-@@ -815,6 +815,7 @@ fn parse_pat_with_range_pat(
+@@ -817,6 +817,7 @@ fn parse_pat_with_range_pat(
              self.parse_pat_ident(BindingMode::NONE, syntax_loc)?
          } else if self.is_start_of_pat_with_path() {
              // Parse pattern starting with a path
@@ -5139,7 +5141,7 @@ index d017a27e8..329d6730f 100644
              let (qself, path) = if self.eat_lt() {
                  // Parse a qualified path
                  let (qself, path) = self.parse_qpath(PathStyle::Pat)?;
-@@ -826,7 +827,7 @@ fn parse_pat_with_range_pat(
+@@ -828,7 +829,7 @@ fn parse_pat_with_range_pat(
              let span = lo.to(self.prev_token.span);
  
              if qself.is_none() && self.check(exp!(Bang)) {
@@ -5148,7 +5150,7 @@ index d017a27e8..329d6730f 100644
              } else if let Some(form) = self.parse_range_end() {
                  let begin = self.mk_expr(span, ExprKind::Path(qself, path));
                  self.parse_pat_range_begin_with(begin, form)?
-@@ -1155,9 +1156,14 @@ fn recover_additional_muts(&mut self) {
+@@ -1313,9 +1314,14 @@ fn recover_additional_muts(&mut self) {
      }
  
      /// Parse macro invocation
@@ -5165,7 +5167,7 @@ index d017a27e8..329d6730f 100644
          Ok(PatKind::MacCall(mac))
      }
 diff --git a/compiler/rustc_parse/src/parser/stmt.rs b/compiler/rustc_parse/src/parser/stmt.rs
-index 7c3752cff..66d4405ee 100644
+index d59ef93ed..2c7d5d6ea 100644
 --- a/compiler/rustc_parse/src/parser/stmt.rs
 +++ b/compiler/rustc_parse/src/parser/stmt.rs
 @@ -202,10 +202,11 @@ pub fn parse_stmt_without_recovery(
@@ -5199,7 +5201,7 @@ index 7c3752cff..66d4405ee 100644
  
          let style = match args.delim {
              Delimiter::Brace => MacStmtStyle::Braces,
-@@ -948,6 +956,15 @@ fn try_recover_let_missing_semi(&mut self, local: &mut Local) -> Option<ErrorGua
+@@ -963,6 +971,15 @@ fn try_recover_let_missing_semi(&mut self, local: &mut Local) -> Option<ErrorGua
  
      /// Parses a statement, including the trailing semicolon.
      pub fn parse_full_stmt(&mut self, recover: AttemptLocalParseRecovery) -> PResult<'a, Stmt> {
@@ -5215,7 +5217,7 @@ index 7c3752cff..66d4405ee 100644
          // Skip looking for a trailing semicolon when we have a metavar seq.
          if let Some(stmt) = self.eat_metavar_seq(MetaVarKind::Stmt, |this| {
              // Why pass `true` for `force_full_expr`? Statement expressions are less expressive
-@@ -958,12 +975,12 @@ pub fn parse_full_stmt(&mut self, recover: AttemptLocalParseRecovery) -> PResult
+@@ -973,12 +990,12 @@ pub fn parse_full_stmt(&mut self, recover: AttemptLocalParseRecovery) -> PResult
              // declarative macro, it may have come from a "full" expression context, and lack
              // these parentheses. So we lift the `STMT_EXPR` restriction to ensure the statement
              // will reparse successfully.
@@ -5231,10 +5233,10 @@ index 7c3752cff..66d4405ee 100644
          let mut eat_semi = true;
          let mut add_semi_to_stmt = false;
 diff --git a/compiler/rustc_parse/src/parser/ty.rs b/compiler/rustc_parse/src/parser/ty.rs
-index 1d2021cfe..c8d10da74 100644
+index 5450d23fb..f1eaaef48 100644
 --- a/compiler/rustc_parse/src/parser/ty.rs
 +++ b/compiler/rustc_parse/src/parser/ty.rs
-@@ -1033,11 +1033,14 @@ fn parse_path_start_ty(
+@@ -1024,11 +1024,14 @@ fn parse_path_start_ty(
          allow_plus: AllowPlus,
          ty_generics: Option<&Generics>,
      ) -> PResult<'a, TyKind> {
@@ -5249,32 +5251,32 @@ index 1d2021cfe..c8d10da74 100644
 +            Ok(TyKind::MacCall(mac))
          } else if allow_plus == AllowPlus::Yes && self.check_plus() {
              // `Trait1 + Trait2 + 'a`
-             self.parse_remaining_bounds_path(ThinVec::new(), path, lo, true, ast::Parens::No)
+             self.finish_parsing_bare_trait_object_ty(
 diff --git a/compiler/rustc_resolve/src/build_reduced_graph.rs b/compiler/rustc_resolve/src/build_reduced_graph.rs
-index 81c9d7ff2..18206d8ca 100644
+index 9b2c24f42..bb9a900de 100644
 --- a/compiler/rustc_resolve/src/build_reduced_graph.rs
 +++ b/compiler/rustc_resolve/src/build_reduced_graph.rs
-@@ -752,6 +752,10 @@ fn build_reduced_graph_for_use_tree(
+@@ -758,6 +758,10 @@ fn build_reduced_graph_for_use_tree(
              }
              ast::UseTreeKind::Nested { ref items, .. } => {
-                 for &(ref tree, id) in items {
+                 for tree in items {
 +                    let range = self
 +                        .next_macro_use_tree_range()
 +                        .or_else(|| self.current_macro_range.clone());
 +                    let previous = std::mem::replace(&mut self.current_macro_range, range);
-                     self.with_owner(id, None, DefKind::Use, use_tree.span(), |this, feed| {
-                         this.build_reduced_graph_for_use_tree(
-                             // This particular use tree
-@@ -759,6 +763,7 @@ fn build_reduced_graph_for_use_tree(
-                             item, vis, root_span, feed,
-                         )
-                     });
+                     let id = tree.id;
+                     let feed = self.create_def(id, None, DefKind::Use, use_tree.span());
+                     self.build_reduced_graph_for_use_tree(
+@@ -771,6 +775,7 @@ fn build_reduced_graph_for_use_tree(
+                         root_span,
+                         feed,
+                     );
 +                    self.current_macro_range = previous;
                  }
  
                  // Empty groups `a::b::{}` are turned into synthetic `self` imports
 diff --git a/compiler/rustc_resolve/src/def_collector.rs b/compiler/rustc_resolve/src/def_collector.rs
-index e4e1e1f96..eefaf3d11 100644
+index 2940454cd..a287340a3 100644
 --- a/compiler/rustc_resolve/src/def_collector.rs
 +++ b/compiler/rustc_resolve/src/def_collector.rs
 @@ -1,5 +1,6 @@
@@ -5283,8 +5285,8 @@ index e4e1e1f96..eefaf3d11 100644
 +use rustc_ast::tokenstream::MacroParserRange;
  use rustc_ast::visit::FnKind;
  use rustc_ast::*;
- use rustc_attr_parsing as attr;
-@@ -24,12 +25,20 @@ pub(crate) fn collect_definitions<'ra>(
+ use rustc_attr_ir::target::Target;
+@@ -23,12 +24,20 @@ pub(crate) fn collect_definitions<'ra>(
      resolver: &mut Resolver<'ra, '_>,
      fragment: &AstFragment,
      parent_scope: ParentScope<'ra>,
@@ -5306,7 +5308,7 @@ index e4e1e1f96..eefaf3d11 100644
          fragment.visit_with(&mut visitor);
          visitor.parent_scope.macro_rules
      })
-@@ -40,30 +49,91 @@ pub(crate) struct DefCollector<'a, 'ra, 'tcx> {
+@@ -39,30 +48,91 @@ pub(crate) struct DefCollector<'a, 'ra, 'tcx> {
      pub(crate) r: &'a mut Resolver<'ra, 'tcx>,
      invocation_parent: InvocationParent,
      pub(crate) parent_scope: ParentScope<'ra>,
@@ -5401,7 +5403,7 @@ index e4e1e1f96..eefaf3d11 100644
      }
  
      fn with_parent<F: FnOnce(&mut Self)>(&mut self, parent_def: LocalDefId, f: F) {
-@@ -95,16 +165,7 @@ pub(super) fn with_owner<F: FnOnce(&mut Self, TyCtxtFeed<'tcx, LocalDefId>)>(
+@@ -94,16 +164,7 @@ pub(super) fn with_owner<F: FnOnce(&mut Self, TyCtxtFeed<'tcx, LocalDefId>)>(
          // We only get here if the owner didn't exist yet. After the owner has been created,
          // future invocations of `collect_definitions` will get the owner out of the `owners`
          // table.
@@ -5419,7 +5421,7 @@ index e4e1e1f96..eefaf3d11 100644
          let tables = PerOwnerResolverData::new(owner, feed.key());
  
          let orig_invoc_owner = mem::replace(&mut self.invocation_parent.owner, owner);
-@@ -156,92 +217,119 @@ fn visit_macro_invoc(&mut self, id: NodeId) {
+@@ -155,92 +216,116 @@ fn visit_macro_invoc(&mut self, id: NodeId) {
  
  impl<'a, 'ra, 'tcx> visit::Visitor<'a> for DefCollector<'a, 'ra, 'tcx> {
      fn visit_item(&mut self, i: &'a Item) {
@@ -5442,11 +5444,8 @@ index e4e1e1f96..eefaf3d11 100644
 -                mutability: s.mutability,
 -                nested: false,
 -            },
--            ItemKind::Const(citem) => {
--                let is_type_const = citem.kind == ConstItemKind::TypeConst;
--                DefKind::Const { is_type_const }
--            }
--            ItemKind::ConstBlock(..) => DefKind::Const { is_type_const: false },
+-            ItemKind::Const(..) => DefKind::Const,
+-            ItemKind::ConstBlock(..) => DefKind::Const,
 -            ItemKind::Fn(..) | ItemKind::Delegation(..) => DefKind::Fn,
 -            ItemKind::MacroDef(ident, def) => {
 -                let edition = i.span.edition();
@@ -5464,7 +5463,7 @@ index e4e1e1f96..eefaf3d11 100644
 -                    &i.attrs,
 -                    i.span,
 -                    Target::MacroDef,
--                    OmitDoc::Skip,
+-                    None,
 -                    std::convert::identity,
 -                    |_lint_id, _span, _kind| {
 -                        // FIXME(jdonszelmann): emit lints here properly
@@ -5481,7 +5480,9 @@ index e4e1e1f96..eefaf3d11 100644
 -            ItemKind::GlobalAsm(..) => DefKind::GlobalAsm,
 -            ItemKind::Use(_) => {
 -                return self.with_owner(i.id, None, DefKind::Use, i.span, |this, feed| {
--                    this.brg_visit_item(i, feed);
+-                    this.with_parent(feed.def_id(), |this| {
+-                        this.brg_visit_item(i, feed);
+-                    })
 -                });
 -            }
 -            ItemKind::MacCall(..) => {
@@ -5490,6 +5491,7 @@ index e4e1e1f96..eefaf3d11 100644
 -                return;
 -            }
 -            ItemKind::DelegationMac(..) => unreachable!(),
+-            ItemKind::TestBinderConstraints(..) => DefKind::TestBinderConstraints,
 +        let range = i
 +            .tokens
 +            .as_ref()
@@ -5537,11 +5539,7 @@ index e4e1e1f96..eefaf3d11 100644
 +                    mutability: s.mutability,
 +                    nested: false,
 +                },
-+                ItemKind::Const(citem) => {
-+                    let is_type_const = citem.kind == ConstItemKind::TypeConst;
-+                    DefKind::Const { is_type_const }
-+                }
-+                ItemKind::ConstBlock(..) => DefKind::Const { is_type_const: false },
++                ItemKind::Const(..) | ItemKind::ConstBlock(..) => DefKind::Const,
 +                ItemKind::Fn(..) | ItemKind::Delegation(..) => DefKind::Fn,
 +                ItemKind::MacroDef(ident, def) => {
 +                    let edition = i.span.edition();
@@ -5559,7 +5557,7 @@ index e4e1e1f96..eefaf3d11 100644
 +                        &i.attrs,
 +                        i.span,
 +                        Target::MacroDef,
-+                        OmitDoc::Skip,
++                        None,
 +                        std::convert::identity,
 +                        |_lint_id, _span, _kind| {
 +                            // FIXME(jdonszelmann): emit lints here properly
@@ -5577,7 +5575,7 @@ index e4e1e1f96..eefaf3d11 100644
 +                ItemKind::Use(_) => {
 +                    let _root_use_tree_range = self.next_macro_use_tree_range();
 +                    return self.with_owner(i.id, None, DefKind::Use, i.span, |this, feed| {
-+                        this.brg_visit_item(i, feed);
++                        this.with_parent(feed.def_id(), |this| this.brg_visit_item(i, feed));
 +                    });
 +                }
 +                ItemKind::MacCall(..) => {
@@ -5586,6 +5584,7 @@ index e4e1e1f96..eefaf3d11 100644
 +                    return;
 +                }
 +                ItemKind::DelegationMac(..) => unreachable!(),
++                ItemKind::TestBinderConstraints(..) => DefKind::TestBinderConstraints,
 +            };
 +            self.with_owner(
 +                i.id,
@@ -5622,7 +5621,7 @@ index e4e1e1f96..eefaf3d11 100644
      }
  
      fn visit_block(&mut self, block: &'a Block) {
-@@ -306,38 +394,49 @@ fn visit_fn(&mut self, fn_kind: FnKind<'a>, _: &AttrVec, span: Span, _: NodeId)
+@@ -310,38 +395,49 @@ fn visit_fn(&mut self, fn_kind: FnKind<'a>, _: &AttrVec, span: Span, _: NodeId)
      }
  
      fn visit_foreign_item(&mut self, fi: &'a ForeignItem) {
@@ -5703,7 +5702,7 @@ index e4e1e1f96..eefaf3d11 100644
      }
  
      fn visit_variant(&mut self, v: &'a Variant) {
-@@ -395,32 +494,43 @@ fn visit_generic_param(&mut self, param: &'a GenericParam) {
+@@ -399,28 +495,39 @@ fn visit_generic_param(&mut self, param: &'a GenericParam) {
      }
  
      fn visit_assoc_item(&mut self, i: &'a AssocItem, ctxt: visit::AssocCtxt) {
@@ -5712,11 +5711,7 @@ index e4e1e1f96..eefaf3d11 100644
 -            | AssocItemKind::Delegation(Delegation { ident, .. }) => {
 -                (*ident, DefKind::AssocFn, ValueNS)
 -            }
--            AssocItemKind::Const(ConstItem { ident, kind, .. }) => (
--                *ident,
--                DefKind::AssocConst { is_type_const: *kind == ConstItemKind::TypeConst },
--                ValueNS,
--            ),
+-            AssocItemKind::Const(ConstItem { ident, .. }) => (*ident, DefKind::AssocConst, ValueNS),
 -            AssocItemKind::Type(TyAlias { ident, .. }) => (*ident, DefKind::AssocTy, TypeNS),
 -            AssocItemKind::MacCall(..) => {
 -                self.visit_macro_invoc(i.id);
@@ -5740,11 +5735,7 @@ index e4e1e1f96..eefaf3d11 100644
 +                | AssocItemKind::Delegation(Delegation { ident, .. }) => {
 +                    (*ident, DefKind::AssocFn, ValueNS)
 +                }
-+                AssocItemKind::Const(ConstItem { ident, kind, .. }) => (
-+                    *ident,
-+                    DefKind::AssocConst { is_type_const: *kind == ConstItemKind::TypeConst },
-+                    ValueNS,
-+                ),
++                AssocItemKind::Const(ConstItem { ident, .. }) => (*ident, DefKind::AssocConst, ValueNS),
 +                AssocItemKind::Type(TyAlias { ident, .. }) => (*ident, DefKind::AssocTy, TypeNS),
 +                AssocItemKind::MacCall(..) => {
 +                    self.visit_macro_invoc(i.id);
@@ -5772,7 +5763,7 @@ index e4e1e1f96..eefaf3d11 100644
      }
  
      fn visit_pat(&mut self, pat: &'a Pat) {
-@@ -434,9 +544,8 @@ fn visit_pat(&mut self, pat: &'a Pat) {
+@@ -434,9 +541,8 @@ fn visit_pat(&mut self, pat: &'a Pat) {
      }
  
      fn visit_anon_const(&mut self, constant: &'a AnonConst) {
@@ -5784,7 +5775,7 @@ index e4e1e1f96..eefaf3d11 100644
      }
  
      #[instrument(level = "debug", skip(self))]
-@@ -448,9 +557,17 @@ fn visit_expr(&mut self, expr: &'a Expr) {
+@@ -448,9 +554,17 @@ fn visit_expr(&mut self, expr: &'a Expr) {
                  self.visit_macro_invoc(expr.id);
                  self.visit_invoc(expr.id);
              }
@@ -5804,7 +5795,7 @@ index e4e1e1f96..eefaf3d11 100644
              }
              _ => visit::walk_expr(self, expr),
          }
-@@ -610,10 +727,7 @@ fn visit_inline_asm(&mut self, asm: &'a InlineAsm) {
+@@ -610,10 +724,7 @@ fn visit_inline_asm(&mut self, asm: &'a InlineAsm) {
                      }
                  }
                  InlineAsmOperand::Const { anon_const } => {
@@ -5817,10 +5808,29 @@ index e4e1e1f96..eefaf3d11 100644
                  InlineAsmOperand::Sym { sym } => self.visit_inline_asm_sym(sym),
                  InlineAsmOperand::Label { block } => self.visit_block(block),
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index 49e9dcd03..8adfe5ba8 100644
+index 00743ec6a..2a59d6ff6 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
-@@ -1389,6 +1389,20 @@ pub struct Resolver<'ra, 'tcx> {
+@@ -66,14 +66,14 @@
+ use rustc_middle::middle::privacy::EffectiveVisibilities;
+ use rustc_middle::middle::resolve::{
+     AmbigModChild, DelegationInfo, DelegationInherentFnKind, DocLinkResMap, MainDefinition,
+-    ModChild, PartialRes, PerOwnerResolverData, Reexport, ResolverAstLowering, ResolverGlobalCtxt,
+-    ResolvedImportUse,
++    ModChild, PartialRes, PerOwnerResolverData, Reexport, ResolvedImportUse, ResolverAstLowering,
++    ResolverGlobalCtxt,
+ };
+ use rustc_middle::query::Providers;
+ use rustc_middle::ty::{
+     self, DeriveHelperUse, DeriveObservationWitness, DeriveOutputInfluence,
+-    ExternPreludePathActivation, ExternalCrateLoad, MacroImportKind, MacroImportStep, MacroInvocationOrigin, MacroResolvedImportUse,
+-    RegisteredTools, TyCtxt, TyCtxtFeed, Visibility,
++    ExternPreludePathActivation, ExternalCrateLoad, MacroImportKind, MacroImportStep,
++    MacroInvocationOrigin, MacroResolvedImportUse, RegisteredTools, TyCtxt, TyCtxtFeed, Visibility,
+ };
+ use rustc_span::def_id::{LocalModId, ModId};
+ use rustc_span::hygiene::{ExpnId, LocalExpnId, MacroKind, SyntaxContext, Transparency};
+@@ -1410,6 +1410,20 @@ pub struct Resolver<'ra, 'tcx> {
      /// Exact source origins for successfully resolved macro invocations.
      macro_invocation_origins: UnordMap<ExpnId, MacroInvocationOrigin> = Default::default(),
  
@@ -5842,17 +5852,17 @@ index 49e9dcd03..8adfe5ba8 100644
      derive_output_influences: CmRefCell<Vec<DeriveOutputInfluence>> =
          CmRefCell::new(Vec::new()),
 diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
-index 35083674d..87ca088a7 100644
+index d1d400ba0..664c55cad 100644
 --- a/compiler/rustc_resolve/src/macros.rs
 +++ b/compiler/rustc_resolve/src/macros.rs
-@@ -7,6 +7,7 @@
- use rustc_ast::{self as ast, Crate, DelegationSuffixes, NodeId};
+@@ -8,6 +8,7 @@
  use rustc_ast_pretty::pprust;
+ use rustc_attr_ir::{Attribute, AttributeKind, CfgEntry, StabilityLevel, StrippedCfgItem};
  use rustc_attr_parsing::AttributeParser;
 +use rustc_data_structures::fx::FxHashSet;
+ use rustc_data_structures::sync::RwLock;
  use rustc_errors::{Applicability, StashKey};
  use rustc_expand::base::{
-     Annotatable, DeriveResolution, Indeterminate, ResolverExpand, SyntaxExtension,
 @@ -242,11 +243,13 @@ fn visit_ast_fragment_with_placeholders(
          &mut self,
          expansion: LocalExpnId,
@@ -6241,10 +6251,10 @@ index 35083674d..87ca088a7 100644
          if !rules.is_macro_rules() {
              return;
 diff --git a/compiler/rustc_session/src/session.rs b/compiler/rustc_session/src/session.rs
-index 38f014d10..88dc0d3d4 100644
+index b040c5857..3211bebf7 100644
 --- a/compiler/rustc_session/src/session.rs
 +++ b/compiler/rustc_session/src/session.rs
-@@ -446,6 +446,9 @@ pub struct Session {
+@@ -577,6 +577,9 @@ pub struct Session {
      /// registration mutates compiler state or loads them into the compiler process.
      pub proc_macro_load_guard: Option<ProcMacroLoadGuard>,
  
@@ -6253,15 +6263,15 @@ index 38f014d10..88dc0d3d4 100644
 +
      target_filesearch: Arc<FileSearch>,
      host_filesearch: Arc<FileSearch>,
- 
-@@ -1454,6 +1457,7 @@ pub fn build_session(
+     wasm_proc_macro_filesearch: Option<Arc<FileSearch>>,
+@@ -1579,6 +1582,7 @@ pub fn build_session(
          file_depinfo: Default::default(),
          external_resource_guard: None,
          proc_macro_load_guard: None,
 +        observe_declarative_macro_expansions: false,
          target_filesearch,
          host_filesearch,
-         replaced_intrinsics: FxHashSet::default(), // filled by `run_compiler`
+         wasm_proc_macro_filesearch,
 diff --git a/src/doc/rustc-dev-guide/examples/rustc-interface-example.rs b/src/doc/rustc-dev-guide/examples/rustc-interface-example.rs
 index d2c7a6ea9..0407e19f8 100644
 --- a/src/doc/rustc-dev-guide/examples/rustc-interface-example.rs
@@ -6287,10 +6297,10 @@ index 81937b443..a7e3c0325 100644
          psess_created: Some(Box::new(|parse_sess| {
              parse_sess.dcx().set_emitter(Box::new(DebugEmitter {
 diff --git a/src/librustdoc/core.rs b/src/librustdoc/core.rs
-index a67007e1f..bc56221dc 100644
+index 3ddc8b0ed..bb55db7b7 100644
 --- a/src/librustdoc/core.rs
 +++ b/src/librustdoc/core.rs
-@@ -311,6 +311,7 @@ pub(crate) fn create_config(
+@@ -313,6 +313,7 @@ pub(crate) fn create_config(
          file_loader: None,
          external_resource_guard: None,
          proc_macro_load_guard: None,
@@ -6299,10 +6309,10 @@ index a67007e1f..bc56221dc 100644
          psess_created: None,
          track_state: None,
 diff --git a/src/librustdoc/doctest.rs b/src/librustdoc/doctest.rs
-index bf7f6cca5..42f45d655 100644
+index 07fc2bb0c..2cd46b08a 100644
 --- a/src/librustdoc/doctest.rs
 +++ b/src/librustdoc/doctest.rs
-@@ -191,6 +191,7 @@ pub(crate) fn run(dcx: DiagCtxtHandle<'_>, input: Input, options: RustdocOptions
+@@ -193,6 +193,7 @@ pub(crate) fn run(dcx: DiagCtxtHandle<'_>, input: Input, options: RustdocOptions
          file_loader: None,
          external_resource_guard: None,
          proc_macro_load_guard: None,
@@ -6310,6 +6320,34 @@ index bf7f6cca5..42f45d655 100644
          lint_caps,
          psess_created: None,
          track_state: None,
+@@ -1177,11 +1178,8 @@ fn generate_test_desc_and_fn(
+         },
+         #[cfg(bootstrap)]
+         testfn: test::DynTestFn(Box::new(move || {
+-            let rustdoc_test_options = IndividualTestOptions::new(
+-                &rustdoc_options,
+-                &test.test_id,
+-                scraped_test.path(),
+-            );
++            let rustdoc_test_options =
++                IndividualTestOptions::new(&rustdoc_options, &test.test_id, scraped_test.path());
+             doctest_run_fn(
+                 rustdoc_test_options,
+                 &opts,
+@@ -1193,11 +1191,8 @@ fn generate_test_desc_and_fn(
+         })),
+         #[cfg(not(bootstrap))]
+         testfn: test::DynTestFn(Arc::new(move || {
+-            let rustdoc_test_options = IndividualTestOptions::new(
+-                &rustdoc_options,
+-                &test.test_id,
+-                scraped_test.path(),
+-            );
++            let rustdoc_test_options =
++                IndividualTestOptions::new(&rustdoc_options, &test.test_id, scraped_test.path());
+             doctest_run_fn(
+                 rustdoc_test_options,
+                 &opts,
 diff --git a/tests/ui-fulldeps/auxiliary/macro-rule-observer-input.rs b/tests/ui-fulldeps/auxiliary/macro-rule-observer-input.rs
 index 9dd1d45f0..4fc959c62 100644
 --- a/tests/ui-fulldeps/auxiliary/macro-rule-observer-input.rs

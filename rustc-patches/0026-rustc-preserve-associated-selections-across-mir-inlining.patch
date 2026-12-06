@@ -1,4 +1,4 @@
-From 91d1bd577aa0225213815bff54064ed225a2308c Mon Sep 17 00:00:00 2001
+From 4844914221823be4ebc791c56ca6fd5113988105 Mon Sep 17 00:00:00 2001
 From: to-omer <48119218+to-omer@users.noreply.github.com>
 Date: Sat, 29 Aug 2026 02:39:13 +0900
 Subject: [PATCH] Preserve associated selections across MIR inlining
@@ -8,18 +8,18 @@ Subject: [PATCH] Preserve associated selections across MIR inlining
  compiler/rustc_middle/src/mir/mod.rs          |  31 +++
  compiler/rustc_middle/src/mono.rs             |   9 +
  .../rustc_mir_build/src/builder/custom/mod.rs |   1 +
- compiler/rustc_mir_transform/src/inline.rs    |   5 +
+ compiler/rustc_mir_transform/src/inline.rs    |   7 +-
  .../src/mentioned_items.rs                    |  21 +-
  compiler/rustc_mir_transform/src/shim.rs      |   1 +
  compiler/rustc_monomorphize/src/collector.rs  | 115 +++++++---
- tests/ui-fulldeps/typed-mono-successors.rs    | 204 ++++++++++++++++++
- 9 files changed, 356 insertions(+), 33 deletions(-)
+ tests/ui-fulldeps/typed-mono-successors.rs    | 205 ++++++++++++++++++
+ 9 files changed, 358 insertions(+), 34 deletions(-)
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 626444c08..5bb156972 100644
+index 0bae14904..4c6c66e5e 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -29,7 +29,7 @@ index 626444c08..5bb156972 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_middle/src/mir/mod.rs b/compiler/rustc_middle/src/mir/mod.rs
-index 68ccd7b8c..aa67ff552 100644
+index 88de5b4ff..92efaea4d 100644
 --- a/compiler/rustc_middle/src/mir/mod.rs
 +++ b/compiler/rustc_middle/src/mir/mod.rs
 @@ -307,6 +307,11 @@ pub struct Body<'tcx> {
@@ -92,7 +92,7 @@ index 68ccd7b8c..aa67ff552 100644
  
  impl<'tcx> Index<BasicBlock> for Body<'tcx> {
 diff --git a/compiler/rustc_middle/src/mono.rs b/compiler/rustc_middle/src/mono.rs
-index c62e13362..85d95194f 100644
+index 8b0ab93f9..c12ec9a4e 100644
 --- a/compiler/rustc_middle/src/mono.rs
 +++ b/compiler/rustc_middle/src/mono.rs
 @@ -100,6 +100,12 @@ pub enum MonoUseCause {
@@ -119,10 +119,10 @@ index c62e13362..85d95194f 100644
      /// each collection, semantic encounter, predicate, and vtable slot order is retained.
      pub proof_uses: &'tcx [MonoProofUse<'tcx>],
 diff --git a/compiler/rustc_mir_build/src/builder/custom/mod.rs b/compiler/rustc_mir_build/src/builder/custom/mod.rs
-index 1005dd30d..ec341c778 100644
+index bca258bf2..278bc2230 100644
 --- a/compiler/rustc_mir_build/src/builder/custom/mod.rs
 +++ b/compiler/rustc_mir_build/src/builder/custom/mod.rs
-@@ -56,6 +56,7 @@ pub(super) fn build_custom_mir<'tcx>(
+@@ -55,6 +55,7 @@ pub(super) fn build_custom_mir<'tcx>(
          span,
          required_consts: None,
          mentioned_items: None,
@@ -131,10 +131,10 @@ index 1005dd30d..ec341c778 100644
          tainted_by_errors: None,
          injection_phase: None,
 diff --git a/compiler/rustc_mir_transform/src/inline.rs b/compiler/rustc_mir_transform/src/inline.rs
-index abf181763..6bee4e147 100644
+index 81b71aa66..cb177b803 100644
 --- a/compiler/rustc_mir_transform/src/inline.rs
 +++ b/compiler/rustc_mir_transform/src/inline.rs
-@@ -1020,6 +1020,11 @@ fn dest_needs_borrow(place: Place<'_>) -> bool {
+@@ -1009,6 +1009,11 @@ fn inline_call<'tcx, I: Inliner<'tcx>>(
      caller_body.required_consts.as_mut().unwrap().extend(
          callee_body.required_consts().into_iter().filter(|ct| ct.const_.is_required_const()),
      );
@@ -146,11 +146,20 @@ index abf181763..6bee4e147 100644
      // Now that we incorporated the callee's `required_consts`, we can remove the callee from
      // `mentioned_items` -- but we have to take their `mentioned_items` in return. This does
      // some extra work here to save the monomorphization collector work later. It helps a lot,
+@@ -1164,7 +1169,7 @@ fn new_call_temp<'tcx>(
+  * Integrates blocks from the callee function into the calling function.
+  * Updates block indices, references to locals and other control flow
+  * stuff.
+-*/
++ */
+ struct Integrator<'a, 'tcx> {
+     args: &'a [Local],
+     new_locals: RangeFrom<Local>,
 diff --git a/compiler/rustc_mir_transform/src/mentioned_items.rs b/compiler/rustc_mir_transform/src/mentioned_items.rs
-index 9e1e08918..3a60fea6f 100644
+index a8dc6a77d..d40dd5712 100644
 --- a/compiler/rustc_mir_transform/src/mentioned_items.rs
 +++ b/compiler/rustc_mir_transform/src/mentioned_items.rs
-@@ -25,9 +25,24 @@ fn policy(&self, _sess: &Session) -> PassPolicy {
+@@ -24,9 +24,24 @@ fn policy(&self, _ctx: &crate::PassCtx<'_>) -> PassPolicy {
      }
  
      fn run_pass(&self, tcx: TyCtxt<'tcx>, body: &mut mir::Body<'tcx>) {
@@ -179,7 +188,7 @@ index 9e1e08918..3a60fea6f 100644
  }
  
 diff --git a/compiler/rustc_mir_transform/src/shim.rs b/compiler/rustc_mir_transform/src/shim.rs
-index 0561c04bc..629a996d3 100644
+index 1ddd77b9c..b517b6731 100644
 --- a/compiler/rustc_mir_transform/src/shim.rs
 +++ b/compiler/rustc_mir_transform/src/shim.rs
 @@ -1065,6 +1065,7 @@ pub(super) fn build_adt_ctor(tcx: TyCtxt<'_>, ctor_id: DefId) -> Body<'_> {
@@ -191,10 +200,10 @@ index 0561c04bc..629a996d3 100644
      // We don't pass any passes here, we just force a phase change to `Optimized`.
      // Otherwise this bit of MIR will trigger assertions trying to detect MIR with an invalid phase.
 diff --git a/compiler/rustc_monomorphize/src/collector.rs b/compiler/rustc_monomorphize/src/collector.rs
-index 9282fb57b..9ff8226f1 100644
+index 99320169b..3fdcd59e1 100644
 --- a/compiler/rustc_monomorphize/src/collector.rs
 +++ b/compiler/rustc_monomorphize/src/collector.rs
-@@ -2077,39 +2077,93 @@ fn collect_associated_const_uses<'tcx>(
+@@ -2079,39 +2079,93 @@ fn collect_associated_const_uses<'tcx>(
      Ok(uses)
  }
  
@@ -317,7 +326,7 @@ index 9282fb57b..9ff8226f1 100644
  
      let (used, mut facts, mut proof_uses) = used_items.into_observation_parts()?;
      let (mentioned, mentioned_facts, mentioned_proof_uses) =
-@@ -2122,6 +2176,9 @@ fn mono_successors<'tcx>(
+@@ -2124,6 +2178,9 @@ fn mono_successors<'tcx>(
          mentioned: tcx.arena.alloc_from_iter(mentioned),
          facts: tcx.arena.alloc_from_iter(facts),
          associated_consts: tcx.arena.alloc_from_iter(associated_consts),
@@ -328,10 +337,18 @@ index 9282fb57b..9ff8226f1 100644
      }))
  }
 diff --git a/tests/ui-fulldeps/typed-mono-successors.rs b/tests/ui-fulldeps/typed-mono-successors.rs
-index 87778c116..7492b727f 100644
+index 87778c116..c842c6521 100644
 --- a/tests/ui-fulldeps/typed-mono-successors.rs
 +++ b/tests/ui-fulldeps/typed-mono-successors.rs
-@@ -132,6 +132,68 @@ fn main() {
+@@ -25,6 +25,7 @@
+     MonoTraceCollection, MonoTraceNode, MonoTraceRoot, MonoTraceSite, MonoUseCause,
+ };
+ use rustc_middle::traits::ImplSource;
++use rustc_middle::ty::consts::ConstExt;
+ use rustc_middle::ty::{Instance, InstanceKind, ShimKind, TyCtxt, TypeVisitableExt};
+ use rustc_session::config::{Input, OptLevel, Options, Sysroot};
+ use rustc_span::{DUMMY_SP, FileName, Span, Spanned, sym};
+@@ -132,6 +133,68 @@ fn main() {
  }
  "#;
  
@@ -400,7 +417,7 @@ index 87778c116..7492b727f 100644
  const ASSOCIATED_CONST_INPUT: &str = r#"
  #![allow(dead_code)]
  
-@@ -321,6 +383,13 @@ fn main() {
+@@ -321,6 +384,13 @@ fn main() {
      let sysroot = PathBuf::from(&args[1]);
      run_input(INPUT, sysroot.clone(), false, false, check_observer);
      run_input(INLINE_INPUT, sysroot.clone(), true, false, check_inline_reason);
@@ -414,7 +431,7 @@ index 87778c116..7492b727f 100644
      run_input(
          ASSOCIATED_CONST_INPUT,
          sysroot.clone(),
-@@ -771,6 +840,141 @@ fn check_inline_reason<'tcx>(tcx: TyCtxt<'tcx>) {
+@@ -771,6 +841,141 @@ fn check_inline_reason<'tcx>(tcx: TyCtxt<'tcx>) {
      }));
  }
  

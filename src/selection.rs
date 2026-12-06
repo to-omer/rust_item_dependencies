@@ -457,7 +457,7 @@ impl<'a, 'tcx> SelectionCollector<'a, 'tcx> {
             .obligations
             .get(proof.trace.root.0 as usize)
             .ok_or(SelectionCollectionError::InvalidTrace)?;
-        let expected_predicate = ty::Binder::dummy(ty::ProjectionPredicate {
+        let expected_predicate = ty::Binder::dummy(ty::ProjectionClause {
             projection_term: key.value,
             term: proof.normalized_term,
         })
@@ -716,7 +716,7 @@ impl<'a, 'tcx> SelectionCollector<'a, 'tcx> {
         if request.typing_env != ty::TypingEnv::fully_monomorphized()
             || !matches!(
                 self.tcx.def_kind(request.value.0),
-                DefKind::AssocFn | DefKind::AssocConst { .. }
+                DefKind::AssocFn | DefKind::AssocConst
             )
             || request.value.1.has_non_region_param()
             || request.value.1.has_non_region_infer()
@@ -1634,7 +1634,7 @@ fn proof_id(
 
 fn encode_projection_predicate<'tcx>(
     encoder: &mut TermHasher<'_, 'tcx>,
-    predicate: ty::PolyProjectionPredicate<'tcx>,
+    predicate: ty::PolyProjectionClause<'tcx>,
 ) {
     predicate.bound_vars().encode(encoder);
     let predicate = predicate.skip_binder();

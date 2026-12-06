@@ -1,4 +1,4 @@
-From b7b2f37aa5342da36c35d4a0f8b840d79c246d3c Mon Sep 17 00:00:00 2001
+From d4da0ffb69b41680c8ddb502e17dd0008ea35351 Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Tue, 11 Aug 2026 05:40:00 +0900
 Subject: [PATCH] rustc: preserve final macro import provenance
@@ -7,15 +7,15 @@ Subject: [PATCH] rustc: preserve final macro import provenance
  compiler/rustc_driver_impl/src/lib.rs |  2 +-
  compiler/rustc_middle/src/ty/mod.rs   | 28 +++++++++
  compiler/rustc_resolve/src/ident.rs   |  7 ++-
- compiler/rustc_resolve/src/lib.rs     | 87 ++++++++++++++++++++++++---
+ compiler/rustc_resolve/src/lib.rs     | 86 +++++++++++++++++++++++++--
  compiler/rustc_resolve/src/macros.rs  | 24 +++++++-
- 5 files changed, 136 insertions(+), 12 deletions(-)
+ 5 files changed, 137 insertions(+), 10 deletions(-)
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 78a83b92a..0b30329b8 100644
+index 781739fb3..5fad073ad 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -25,10 +25,10 @@ index 78a83b92a..0b30329b8 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
-index b393a84c6..e2e732748 100644
+index a306dae85..947d19fb0 100644
 --- a/compiler/rustc_middle/src/ty/mod.rs
 +++ b/compiler/rustc_middle/src/ty/mod.rs
-@@ -256,6 +256,32 @@ pub enum MacroImplementationKind {
+@@ -199,6 +199,32 @@ pub enum MacroImplementationKind {
      GlobDelegation,
  }
  
@@ -61,7 +61,7 @@ index b393a84c6..e2e732748 100644
  #[derive(Clone, Debug, StableHash)]
  pub struct MacroInvocationOrigin {
      /// Expansion whose output contained this invocation when it was collected.
-@@ -270,6 +296,8 @@ pub struct MacroInvocationOrigin {
+@@ -213,6 +239,8 @@ pub struct MacroInvocationOrigin {
      pub target_span: Option<Span>,
      pub fragment_kind: MacroInvocationFragmentKind,
      pub implementation_kind: MacroImplementationKind,
@@ -69,12 +69,12 @@ index b393a84c6..e2e732748 100644
 +    pub resolved_import_uses: Vec<MacroResolvedImportUse>,
  }
  
- #[derive(Debug)]
+ #[derive(Copy, Clone, Debug, TyEncodable, TyDecodable, StableHash)]
 diff --git a/compiler/rustc_resolve/src/ident.rs b/compiler/rustc_resolve/src/ident.rs
-index c855a43cf..b607803bf 100644
+index 8430e750c..94020d42a 100644
 --- a/compiler/rustc_resolve/src/ident.rs
 +++ b/compiler/rustc_resolve/src/ident.rs
-@@ -1350,7 +1350,9 @@ fn finalize_module_binding(
+@@ -1365,7 +1365,9 @@ fn finalize_module_binding(
          finalize: Finalize,
          shadowing: Shadowing,
      ) -> Result<Decl<'ra>, ControlFlow<Determinacy, Determinacy>> {
@@ -85,7 +85,7 @@ index c855a43cf..b607803bf 100644
  
          let Some(binding) = binding else {
              return Err(ControlFlow::Continue(Determined));
-@@ -1384,6 +1386,9 @@ fn finalize_module_binding(
+@@ -1399,6 +1401,9 @@ fn finalize_module_binding(
          if let Some(owner) = owner {
              self.record_import_use(owner, path_span, ident.span, binding);
          }
@@ -96,23 +96,22 @@ index c855a43cf..b607803bf 100644
          return Ok(binding);
      }
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index 8a915528a..6de5aa2bd 100644
+index 35a0dc6e4..5c736534d 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
-@@ -65,9 +65,9 @@
- use rustc_middle::middle::privacy::EffectiveVisibilities;
- use rustc_middle::query::Providers;
- use rustc_middle::ty::{
--    self, DelegationInfo, MacroInvocationOrigin, MainDefinition, PerOwnerResolverData,
--    RegisteredTools, ResolvedImportUse, ResolverAstLowering, ResolverGlobalCtxt, TyCtxt,
--    TyCtxtFeed, Visibility,
-+    self, DelegationInfo, MacroImportKind, MacroImportStep, MacroInvocationOrigin,
-+    MacroResolvedImportUse, MainDefinition, PerOwnerResolverData, RegisteredTools,
-+    ResolvedImportUse, ResolverAstLowering, ResolverGlobalCtxt, TyCtxt, TyCtxtFeed, Visibility,
+@@ -67,7 +67,10 @@
+     ResolvedImportUse,
  };
- use rustc_middle::{bug, span_bug};
- use rustc_session::config::CrateType;
-@@ -1445,10 +1445,27 @@ pub struct Resolver<'ra, 'tcx> {
+ use rustc_middle::query::Providers;
+-use rustc_middle::ty::{self, MacroInvocationOrigin, RegisteredTools, TyCtxt, TyCtxtFeed, Visibility};
++use rustc_middle::ty::{
++    self, MacroImportKind, MacroImportStep, MacroInvocationOrigin, MacroResolvedImportUse,
++    RegisteredTools, TyCtxt, TyCtxtFeed, Visibility,
++};
+ use rustc_span::def_id::{LocalModId, ModId};
+ use rustc_span::hygiene::{ExpnId, LocalExpnId, MacroKind, SyntaxContext, Transparency};
+ use rustc_span::{DUMMY_SP, Ident, Span, Symbol, bug, kw, span_bug, sym};
+@@ -1464,10 +1467,27 @@ pub struct Resolver<'ra, 'tcx> {
      unused_macro_rules: FxIndexMap<NodeId, (LocalDefId, DenseBitSet<usize>)>,
      proc_macro_stubs: FxHashSet<LocalDefId> = default::fx_hash_set(),
      /// Traces collected during macro resolution and validated when it's complete.
@@ -144,7 +143,7 @@ index 8a915528a..6de5aa2bd 100644
      builtin_attrs: Vec<(Ident, ParentScope<'ra>)> = Vec::new(),
      /// `derive(Copy)` marks items they are applied to so they are treated specially later.
      /// Derive macros cannot modify the item themselves and have to store the markers in the global
-@@ -2340,6 +2357,52 @@ fn record_import_use(
+@@ -2379,6 +2399,52 @@ fn record_import_use(
          });
      }
  
@@ -197,7 +196,7 @@ index 8a915528a..6de5aa2bd 100644
      #[inline]
      fn add_to_glob_map(&mut self, import: Import<'_>, name: Symbol) {
          if let ImportKind::Glob { def_id, .. } = import.kind {
-@@ -2842,6 +2905,11 @@ struct Finalize {
+@@ -2882,6 +2948,11 @@ struct Finalize {
      /// `None` is used for diagnostic/speculative and macro resolution, which
      /// must not contribute path provenance facts.
      owner: Option<LocalDefId> = None,
@@ -209,7 +208,7 @@ index 8a915528a..6de5aa2bd 100644
  }
  
  impl Finalize {
-@@ -2857,6 +2925,11 @@ fn with_owner(mut self, owner: Option<LocalDefId>) -> Finalize {
+@@ -2897,6 +2968,11 @@ fn with_owner(mut self, owner: Option<LocalDefId>) -> Finalize {
          self.owner = owner;
          self
      }
@@ -222,7 +221,7 @@ index 8a915528a..6de5aa2bd 100644
  
  pub fn provide(providers: &mut Providers) {
 diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
-index 78ac50960..47ba9276b 100644
+index 253416030..ecc6b88ab 100644
 --- a/compiler/rustc_resolve/src/macros.rs
 +++ b/compiler/rustc_resolve/src/macros.rs
 @@ -379,6 +379,7 @@ fn resolve_macro_invocation(
@@ -312,7 +311,7 @@ index 78ac50960..47ba9276b 100644
                  None,
                  None,
              ) {
-@@ -1064,7 +1077,9 @@ pub(crate) fn finalize_macro_resolutions(&mut self, krate: &Crate) {
+@@ -1068,7 +1081,9 @@ pub(crate) fn finalize_macro_resolutions(&mut self, krate: &Crate) {
          }
  
          let macro_resolutions = self.single_segment_macro_resolutions.take(self);
@@ -323,7 +322,7 @@ index 78ac50960..47ba9276b 100644
              match self.cm_mut().resolve_ident_in_scope_set(
                  ident,
                  ScopeSet::Macro(kind),
-@@ -1074,6 +1089,9 @@ pub(crate) fn finalize_macro_resolutions(&mut self, krate: &Crate) {
+@@ -1078,6 +1093,9 @@ pub(crate) fn finalize_macro_resolutions(&mut self, krate: &Crate) {
                  None,
              ) {
                  Ok(binding) => {

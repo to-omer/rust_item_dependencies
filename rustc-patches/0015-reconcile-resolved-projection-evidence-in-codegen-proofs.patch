@@ -1,16 +1,16 @@
-From 1f780541e721be872bed98424c0ca1a9d2f95ded Mon Sep 17 00:00:00 2001
+From 2b6af08b8090599b9c89c131f496ce08d32a1b4e Mon Sep 17 00:00:00 2001
 From: to-omer <48119218+to-omer@users.noreply.github.com>
 Date: Fri, 14 Aug 2026 08:12:25 +0900
 Subject: [PATCH] Reconcile resolved projection evidence in codegen proofs
 
 ---
- .../src/traits/codegen_proof.rs               | 41 ++++++++----
- .../auxiliary/selection-proof-trace-input.rs  | 18 +++++
- tests/ui-fulldeps/selection-proof-trace.rs    | 66 +++++++++++++++++++
- 3 files changed, 112 insertions(+), 13 deletions(-)
+ .../src/traits/codegen_proof.rs               |  43 ++++---
+ .../auxiliary/selection-proof-trace-input.rs  |  18 +++
+ tests/ui-fulldeps/selection-proof-trace.rs    | 116 ++++++++++++++----
+ 3 files changed, 138 insertions(+), 39 deletions(-)
 
 diff --git a/compiler/rustc_trait_selection/src/traits/codegen_proof.rs b/compiler/rustc_trait_selection/src/traits/codegen_proof.rs
-index 59ecf0f63..d8faa22a8 100644
+index 59ecf0f63..8cd4529e0 100644
 --- a/compiler/rustc_trait_selection/src/traits/codegen_proof.rs
 +++ b/compiler/rustc_trait_selection/src/traits/codegen_proof.rs
 @@ -314,22 +314,37 @@ pub fn finish(
@@ -25,8 +25,8 @@ index 59ecf0f63..d8faa22a8 100644
 +        let mut projections = Vec::<CodegenProjectionTrace<'tcx>>::new();
 +        let mut pending_projection_owners = Vec::new();
 +        for projection in &self.projections {
-+            let (param_env, alias) =
-+                infcx.resolve_vars_if_possible((projection.param_env, projection.projection));
++            let (param_env, alias) = infcx
++                .deeply_resolve_ignoring_regions((projection.param_env, projection.projection));
 +            if (param_env, alias).has_non_region_infer() {
 +                return Err(CodegenSelectionProofError::IncompleteObservation);
 +            }
@@ -64,6 +64,15 @@ index 59ecf0f63..d8faa22a8 100644
          let trace = CodegenSolverTrace {
              root: self.root,
              obligations: self.obligations.clone(),
+@@ -338,7 +353,7 @@ pub fn finish(
+             fulfillments: self.fulfillments.clone(),
+             cycles: self.cycles.clone(),
+         };
+-        let trace = tcx.erase_and_anonymize_regions(infcx.resolve_vars_if_possible(trace));
++        let trace = tcx.erase_and_anonymize_regions(infcx.deeply_resolve_ignoring_regions(trace));
+         if trace.has_non_region_infer() {
+             return Err(CodegenSelectionProofError::IncompleteObservation);
+         }
 diff --git a/tests/ui-fulldeps/auxiliary/selection-proof-trace-input.rs b/tests/ui-fulldeps/auxiliary/selection-proof-trace-input.rs
 index 729181530..d5fc6d93b 100644
 --- a/tests/ui-fulldeps/auxiliary/selection-proof-trace-input.rs
@@ -94,9 +103,73 @@ index 729181530..d5fc6d93b 100644
      type X = Value;
  }
 diff --git a/tests/ui-fulldeps/selection-proof-trace.rs b/tests/ui-fulldeps/selection-proof-trace.rs
-index 2fe8b0dc6..683c7c693 100644
+index 2fe8b0dc6..0347ed73b 100644
 --- a/tests/ui-fulldeps/selection-proof-trace.rs
 +++ b/tests/ui-fulldeps/selection-proof-trace.rs
+@@ -100,12 +100,12 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+             let header_only = named_def(tcx, "HeaderOnly", DefKind::Trait);
+             let header_out = associated_item(tcx, header_only, "Out");
+             for goal in [
+-                ty::AliasTerm::new_from_def_id(
++                ty::AliasTerm::new_from_args(
+                     tcx,
+-                    header_out,
++                    ty::AliasTermKind::ProjectionTy { def_id: header_out },
+                     tcx.mk_args(&[source_ty.into(), value_ty.into()]),
+                 ),
+-                ty::AliasTerm::new_from_def_id(tcx, supply_item, tcx.mk_args(&[source_ty.into()])),
++                ty::AliasTerm::new_from_args(tcx, ty::AliasTermKind::ProjectionTy { def_id: supply_item }, tcx.mk_args(&[source_ty.into()])),
+             ] {
+                 stock_normalize(tcx, typing_env, goal);
+             }
+@@ -114,9 +114,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+             stock_normalize(
+                 tcx,
+                 ty::TypingEnv::codegen(tcx, param_env_owner),
+-                ty::AliasTerm::new_from_def_id(
++                ty::AliasTerm::new_from_args(
+                     tcx,
+-                    param_env_out,
++                    ty::AliasTermKind::ProjectionTy { def_id: param_env_out },
+                     tcx.mk_args(&[param_env_ty.into()]),
+                 ),
+             );
+@@ -125,9 +125,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+             stock_normalize(
+                 tcx,
+                 ty::TypingEnv::codegen(tcx, trait_def_owner),
+-                ty::AliasTerm::new_from_def_id(
++                ty::AliasTerm::new_from_args(
+                     tcx,
+-                    trait_def_nested,
++                    ty::AliasTermKind::ProjectionTy { def_id: trait_def_nested },
+                     tcx.mk_args(&[trait_def_ty.into()]),
+                 ),
+             );
+@@ -140,9 +140,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+             stock_normalize(
+                 tcx,
+                 typing_env,
+-                ty::AliasTerm::new_from_def_id(
++                ty::AliasTerm::new_from_args(
+                     tcx,
+-                    object_item,
++                    ty::AliasTermKind::ProjectionTy { def_id: object_item },
+                     tcx.mk_args(&[object_ty.into()]),
+                 ),
+             );
+@@ -152,9 +152,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+             stock_normalize(
+                 tcx,
+                 typing_env,
+-                ty::AliasTerm::new_from_def_id(
++                ty::AliasTerm::new_from_args(
+                     tcx,
+-                    fn_once_output,
++                    ty::AliasTermKind::ProjectionTy { def_id: fn_once_output },
+                     tcx.mk_args(&[callback_ty.into(), tcx.types.unit.into()]),
+                 ),
+             );
 @@ -303,6 +303,72 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
          ));
          assert!(iterator_item_projection.selected_projection_item.is_some());
@@ -153,9 +226,9 @@ index 2fe8b0dc6..683c7c693 100644
 +        }));
 +        let extend_concrete_ty =
 +            tcx.type_of(extend_concrete).instantiate_identity().skip_norm_wip();
-+        let expected_projection = ty::AliasTerm::new_from_def_id(
++        let expected_projection = ty::AliasTerm::new_from_args(
 +            tcx,
-+            extend_map_key,
++            ty::AliasTermKind::ProjectionTy { def_id: extend_map_key },
 +            tcx.mk_args(&[extend_concrete_ty.into()]),
 +        );
 +        assert!(owner_predicates.iter().any(|predicate| {
@@ -170,3 +243,87 @@ index 2fe8b0dc6..683c7c693 100644
          // The selected HeaderOnly impl has a projection in its header. This inner projection must
          // come from the original committed rematch, not from speculative candidate search.
          let header = named_def(tcx, "Header", DefKind::Trait);
+@@ -639,9 +705,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+         );
+ 
+         let value_ty = tcx.type_of(value).instantiate_identity().skip_norm_wip();
+-        let supply_goal = ty::AliasTerm::new_from_def_id(
++        let supply_goal = ty::AliasTerm::new_from_args(
+             tcx,
+-            supply_item,
++            ty::AliasTermKind::ProjectionTy { def_id: supply_item },
+             tcx.mk_args(&[source_ty.into()]),
+         );
+         let projection_supply_proof = projection_proof_with_parity(tcx, typing_env, supply_goal);
+@@ -681,9 +747,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+         assert_eq!(direct_other.owners, vec![projection_supply_proof.trace.root]);
+ 
+         let required = named_def(tcx, "Required", DefKind::Trait);
+-        let header_goal = ty::AliasTerm::new_from_def_id(
++        let header_goal = ty::AliasTerm::new_from_args(
+             tcx,
+-            header_out,
++            ty::AliasTermKind::ProjectionTy { def_id: header_out },
+             tcx.mk_args(&[source_ty.into(), value_ty.into()]),
+         );
+         let projection_header_proof = projection_proof_with_parity(tcx, typing_env, header_goal);
+@@ -735,9 +801,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+                 .is_some_and(|predicate| predicate.def_id() == required)
+         }));
+ 
+-        let param_env_goal = ty::AliasTerm::new_from_def_id(
++        let param_env_goal = ty::AliasTerm::new_from_args(
+             tcx,
+-            param_env_out,
++            ty::AliasTermKind::ProjectionTy { def_id: param_env_out },
+             tcx.mk_args(&[param_env_ty.into()]),
+         );
+         let projection_param_env_proof = projection_proof_with_parity(
+@@ -762,9 +828,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+         ));
+         assert_eq!(direct_param_env.owners, vec![projection_param_env_proof.trace.root]);
+ 
+-        let object_goal = ty::AliasTerm::new_from_def_id(
++        let object_goal = ty::AliasTerm::new_from_args(
+             tcx,
+-            object_item,
++            ty::AliasTermKind::ProjectionTy { def_id: object_item },
+             tcx.mk_args(&[object_ty.into()]),
+         );
+         let projection_object_proof =
+@@ -782,9 +848,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+         ));
+         assert_eq!(direct_object.owners, vec![projection_object_proof.trace.root]);
+ 
+-        let no_applicable_goal = ty::AliasTerm::new_from_def_id(
++        let no_applicable_goal = ty::AliasTerm::new_from_args(
+             tcx,
+-            trait_def_nested,
++            ty::AliasTermKind::ProjectionTy { def_id: trait_def_nested },
+             tcx.mk_args(&[trait_def_ty.into()]),
+         );
+         let projection_no_applicable_proof = projection_proof_with_parity(
+@@ -817,9 +883,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+         let callback = named_def(tcx, "Callback", DefKind::TyAlias);
+         let callback_ty = tcx.type_of(callback).instantiate_identity().skip_norm_wip();
+         let fn_once_output = tcx.lang_items().fn_once_output().unwrap();
+-        let builtin_goal = ty::AliasTerm::new_from_def_id(
++        let builtin_goal = ty::AliasTerm::new_from_args(
+             tcx,
+-            fn_once_output,
++            ty::AliasTermKind::ProjectionTy { def_id: fn_once_output },
+             tcx.mk_args(&[callback_ty.into(), tcx.types.unit.into()]),
+         );
+         let projection_builtin_proof =
+@@ -849,9 +915,9 @@ fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> C
+ 
+         let numbers = named_def(tcx, "Numbers", DefKind::Trait);
+         let numbers_n = associated_item(tcx, numbers, "N");
+-        let const_goal = ty::AliasTerm::new_from_def_id(
++        let const_goal = ty::AliasTerm::new_from_args(
+             tcx,
+-            numbers_n,
++            ty::AliasTermKind::ProjectionConst { def_id: numbers_n },
+             tcx.mk_args(&[source_ty.into()]),
+         );
+         assert!(matches!(

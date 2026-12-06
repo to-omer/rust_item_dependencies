@@ -2909,14 +2909,17 @@ impl<'a> UnitCollector<'a> {
         tree: &ast::UseTree,
         parent: u32,
         active: bool,
+        root: bool,
     ) -> Result<(), SourceError> {
         match &tree.kind {
-            ast::UseTreeKind::Nested { items, .. } => {
-                for (nested, _) in items {
-                    self.collect_use_leaves(nested, parent, active)?;
+            ast::UseTreeKind::Nested { items, .. } if root || !items.is_empty() => {
+                for nested in items {
+                    self.collect_use_leaves(&nested.inner, parent, active, false)?;
                 }
             }
-            ast::UseTreeKind::Simple(_) | ast::UseTreeKind::Glob(_) => {
+            ast::UseTreeKind::Simple(_)
+            | ast::UseTreeKind::Glob(_)
+            | ast::UseTreeKind::Nested { .. } => {
                 let range = self.span_range(tree.span())?;
                 self.add_unit(WrittenUnitKind::UseLeaf, range, active, parent, None);
             }
@@ -3106,7 +3109,7 @@ impl<'ast> Visitor<'ast> for UnitCollector<'_> {
             }
         }
         if let ast::ItemKind::Use(tree) = &item.kind
-            && let Err(error) = self.collect_use_leaves(tree, id, active)
+            && let Err(error) = self.collect_use_leaves(tree, id, active, true)
         {
             self.fail(error);
         }

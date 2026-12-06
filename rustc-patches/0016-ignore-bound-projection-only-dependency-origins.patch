@@ -1,19 +1,129 @@
-From 747b1a819cdf728878c53b4344f4393b9730c515 Mon Sep 17 00:00:00 2001
+From aaceca30eea10b358f54ae099ea0b06145f517cf Mon Sep 17 00:00:00 2001
 From: to-omer <48119218+to-omer@users.noreply.github.com>
 Date: Fri, 14 Aug 2026 08:12:55 +0900
 Subject: [PATCH] Ignore bound projection-only dependency origins
 
 ---
- .../src/traits/typeck_impl_dependencies.rs             |  2 +-
- ...peck-impl-dependencies-source-free-origins-input.rs | 10 ++++++++++
- .../typeck-impl-dependencies-source-free-origins.rs    |  5 +++++
- 3 files changed, 16 insertions(+), 1 deletion(-)
+ .../src/traits/typeck_impl_dependencies.rs    | 42 ++++++++++---------
+ ...-dependencies-source-free-origins-input.rs | 10 +++++
+ ...k-impl-dependencies-source-free-origins.rs |  5 +++
+ 3 files changed, 37 insertions(+), 20 deletions(-)
 
 diff --git a/compiler/rustc_trait_selection/src/traits/typeck_impl_dependencies.rs b/compiler/rustc_trait_selection/src/traits/typeck_impl_dependencies.rs
-index 36fb2f6b4..6823f377d 100644
+index 36fb2f6b4..9ee6d1692 100644
 --- a/compiler/rustc_trait_selection/src/traits/typeck_impl_dependencies.rs
 +++ b/compiler/rustc_trait_selection/src/traits/typeck_impl_dependencies.rs
-@@ -442,7 +442,7 @@ pub fn finish(&self, infcx: &InferCtxt<'tcx>) -> Result<Vec<TypeckImplDependency
+@@ -112,7 +112,7 @@ pub fn register_origin(&mut self, obligation: &PredicateObligation<'tcx>) {
+     pub(crate) fn record_selection<N>(
+         &mut self,
+         tcx: TyCtxt<'tcx>,
+-        obligation: &Obligation<'tcx, ty::PolyTraitPredicate<'tcx>>,
++        obligation: &Obligation<'tcx, ty::PolyTraitClause<'tcx>>,
+         source: &ImplSource<'tcx, N>,
+     ) {
+         let predicate: ty::Predicate<'tcx> = obligation.predicate.upcast(tcx);
+@@ -163,8 +163,9 @@ pub fn commit_transaction(&mut self, transaction: &Self) {
+     /// Freeze values selected inside an inference probe before that probe rolls back.
+     pub fn resolve_transaction(&mut self, infcx: &InferCtxt<'tcx>) -> Result<(), ()> {
+         for dependency in &mut self.dependencies {
+-            dependency.key = infcx.resolve_vars_if_possible(dependency.key);
+-            dependency.selected_args = infcx.resolve_vars_if_possible(dependency.selected_args);
++            dependency.key = infcx.deeply_resolve_ignoring_regions(dependency.key);
++            dependency.selected_args =
++                infcx.deeply_resolve_ignoring_regions(dependency.selected_args);
+             if dependency.key.has_non_region_infer()
+                 || dependency.key.has_escaping_bound_vars()
+                 || dependency.selected_args.has_non_region_infer()
+@@ -174,14 +175,14 @@ pub fn resolve_transaction(&mut self, infcx: &InferCtxt<'tcx>) -> Result<(), ()>
+             }
+         }
+         for origin in &mut self.origins {
+-            origin.key = infcx.resolve_vars_if_possible(origin.key);
++            origin.key = infcx.deeply_resolve_ignoring_regions(origin.key);
+             if origin.key.has_non_region_infer() || origin.key.has_escaping_bound_vars() {
+                 return Err(());
+             }
+         }
+         for propagation in &mut self.origin_propagations {
+-            propagation.parent = infcx.resolve_vars_if_possible(propagation.parent);
+-            propagation.child = infcx.resolve_vars_if_possible(propagation.child);
++            propagation.parent = infcx.deeply_resolve_ignoring_regions(propagation.parent);
++            propagation.child = infcx.deeply_resolve_ignoring_regions(propagation.child);
+             if propagation.parent.has_non_region_infer()
+                 || propagation.parent.has_escaping_bound_vars()
+                 || propagation.child.has_non_region_infer()
+@@ -191,8 +192,9 @@ pub fn resolve_transaction(&mut self, infcx: &InferCtxt<'tcx>) -> Result<(), ()>
+             }
+         }
+         for dependency in &mut self.projection_dependencies {
+-            dependency.key = infcx.resolve_vars_if_possible(dependency.key);
+-            dependency.selected_args = infcx.resolve_vars_if_possible(dependency.selected_args);
++            dependency.key = infcx.deeply_resolve_ignoring_regions(dependency.key);
++            dependency.selected_args =
++                infcx.deeply_resolve_ignoring_regions(dependency.selected_args);
+             if dependency.key.has_non_region_infer()
+                 || dependency.key.has_escaping_bound_vars()
+                 || dependency.selected_args.has_non_region_infer()
+@@ -202,13 +204,13 @@ pub fn resolve_transaction(&mut self, infcx: &InferCtxt<'tcx>) -> Result<(), ()>
+             }
+         }
+         for origin in &mut self.projection_origins {
+-            origin.key = infcx.resolve_vars_if_possible(origin.key);
++            origin.key = infcx.deeply_resolve_ignoring_regions(origin.key);
+             if origin.key.has_non_region_infer() || origin.key.has_escaping_bound_vars() {
+                 return Err(());
+             }
+         }
+         for result in &mut self.projection_results {
+-            *result = infcx.resolve_vars_if_possible(*result);
++            *result = infcx.deeply_resolve_ignoring_regions(*result);
+             if result.has_non_region_infer() || result.has_escaping_bound_vars() {
+                 return Err(());
+             }
+@@ -347,7 +349,7 @@ pub fn finish(&self, infcx: &InferCtxt<'tcx>) -> Result<Vec<TypeckImplDependency
+         let mut origins = Vec::new();
+         let mut seen_origins = FxHashSet::default();
+         for origin in &self.origins {
+-            let key = infcx.resolve_vars_if_possible(origin.key);
++            let key = infcx.deeply_resolve_ignoring_regions(origin.key);
+             if key.has_non_region_infer() || key.has_escaping_bound_vars() {
+                 return Err(());
+             }
+@@ -359,8 +361,8 @@ pub fn finish(&self, infcx: &InferCtxt<'tcx>) -> Result<Vec<TypeckImplDependency
+         let mut propagations = Vec::new();
+         let mut seen_propagations = FxHashSet::default();
+         for propagation in &self.origin_propagations {
+-            let parent = infcx.resolve_vars_if_possible(propagation.parent);
+-            let child = infcx.resolve_vars_if_possible(propagation.child);
++            let parent = infcx.deeply_resolve_ignoring_regions(propagation.parent);
++            let child = infcx.deeply_resolve_ignoring_regions(propagation.child);
+             if parent.has_non_region_infer()
+                 || parent.has_escaping_bound_vars()
+                 || child.has_non_region_infer()
+@@ -397,11 +399,11 @@ pub fn finish(&self, infcx: &InferCtxt<'tcx>) -> Result<Vec<TypeckImplDependency
+         let mut dependencies = self.finalized_dependencies.clone();
+         let mut selected_by_key = FxHashMap::default();
+         for pending in &self.dependencies {
+-            let args = infcx.resolve_vars_if_possible(pending.selected_args);
++            let args = infcx.deeply_resolve_ignoring_regions(pending.selected_args);
+             if args.has_non_region_infer() || args.has_escaping_bound_vars() {
+                 return Err(());
+             }
+-            let key = infcx.resolve_vars_if_possible(pending.key);
++            let key = infcx.deeply_resolve_ignoring_regions(pending.key);
+             if key.has_non_region_infer() || key.has_escaping_bound_vars() {
+                 return Err(());
+             }
+@@ -428,7 +430,7 @@ pub fn finish(&self, infcx: &InferCtxt<'tcx>) -> Result<Vec<TypeckImplDependency
+             .projection_origins
+             .iter()
+             .map(|origin| {
+-                let key = infcx.resolve_vars_if_possible(origin.key);
++                let key = infcx.deeply_resolve_ignoring_regions(origin.key);
+                 if key.has_non_region_infer() || key.has_escaping_bound_vars() {
+                     Err(())
+                 } else {
+@@ -442,7 +444,7 @@ pub fn finish(&self, infcx: &InferCtxt<'tcx>) -> Result<Vec<TypeckImplDependency
              .collect::<FxHashSet<_>>();
          for origin in &origins {
              let Some(projection) = origin.key.1.as_projection_clause() else { continue };
@@ -22,6 +132,29 @@ index 36fb2f6b4..6823f377d 100644
              let projection_origin = ProjectionOrigin {
                  key: (origin.key.0, projection.projection_term),
                  owner: origin.owner,
+@@ -466,7 +468,7 @@ pub fn finish(&self, infcx: &InferCtxt<'tcx>) -> Result<Vec<TypeckImplDependency
+         let mut projection_results = FxHashSet::default();
+         if !self.projection_dependencies.is_empty() {
+             for result in &self.projection_results {
+-                let result = infcx.resolve_vars_if_possible(*result);
++                let result = infcx.deeply_resolve_ignoring_regions(*result);
+                 if result.has_non_region_infer() || result.has_escaping_bound_vars() {
+                     continue;
+                 }
+@@ -475,11 +477,11 @@ pub fn finish(&self, infcx: &InferCtxt<'tcx>) -> Result<Vec<TypeckImplDependency
+         }
+         let mut projection_selected_by_key = FxHashMap::default();
+         for pending in &self.projection_dependencies {
+-            let args = infcx.resolve_vars_if_possible(pending.selected_args);
++            let args = infcx.deeply_resolve_ignoring_regions(pending.selected_args);
+             if args.has_non_region_infer() || args.has_escaping_bound_vars() {
+                 return Err(());
+             }
+-            let key = infcx.resolve_vars_if_possible(pending.key);
++            let key = infcx.deeply_resolve_ignoring_regions(pending.key);
+             if key.has_non_region_infer() || key.has_escaping_bound_vars() {
+                 return Err(());
+             }
 diff --git a/tests/ui-fulldeps/auxiliary/typeck-impl-dependencies-source-free-origins-input.rs b/tests/ui-fulldeps/auxiliary/typeck-impl-dependencies-source-free-origins-input.rs
 index 5300de2f6..da442a600 100644
 --- a/tests/ui-fulldeps/auxiliary/typeck-impl-dependencies-source-free-origins-input.rs

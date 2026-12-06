@@ -1,4 +1,4 @@
-From 851569facef7b4b351d734a5e8caa0efc62fd391 Mon Sep 17 00:00:00 2001
+From 7f7080531b6a8d1329fe91b3a4655e22fcac60f8 Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Wed, 26 Aug 2026 23:41:51 +0900
 Subject: [PATCH] rustc: expose external crate load requirements
@@ -6,38 +6,39 @@ Subject: [PATCH] rustc: expose external crate load requirements
 ---
  Cargo.lock                                    |   1 +
  compiler/rustc_driver_impl/src/lib.rs         |   2 +-
- compiler/rustc_metadata/src/creader.rs        | 142 +++-
+ compiler/rustc_metadata/src/creader.rs        | 136 +++-
  compiler/rustc_metadata/src/rmeta/decoder.rs  |   9 +
- .../src/rmeta/decoder/cstore_impl.rs          |  89 ++-
+ .../src/rmeta/decoder/cstore_impl.rs          |  88 ++-
+ compiler/rustc_middle/src/middle/resolve.rs   |   9 +-
  compiler/rustc_middle/src/queries.rs          |  29 +-
  compiler/rustc_middle/src/query/keys.rs       |   6 +
  compiler/rustc_middle/src/ty/context.rs       |   2 +
- compiler/rustc_middle/src/ty/mod.rs           |  70 ++
+ compiler/rustc_middle/src/ty/mod.rs           |  66 ++
  compiler/rustc_resolve/Cargo.toml             |   1 +
  .../rustc_resolve/src/build_reduced_graph.rs  |   7 +-
  compiler/rustc_resolve/src/ident.rs           |  12 +-
- compiler/rustc_resolve/src/lib.rs             | 109 ++-
- .../external-crate-load-requirements.rs       | 727 ++++++++++++++++++
- 14 files changed, 1147 insertions(+), 59 deletions(-)
+ compiler/rustc_resolve/src/lib.rs             | 106 ++-
+ .../external-crate-load-requirements.rs       | 729 ++++++++++++++++++
+ 15 files changed, 1146 insertions(+), 57 deletions(-)
  create mode 100644 tests/ui-fulldeps/external-crate-load-requirements.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
-index 10daf3480..7fcd06348 100644
+index cd75f7738..39ed00551 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -4716,6 +4716,7 @@ dependencies = [
-  "rustc_ast",
+@@ -4742,6 +4742,7 @@ dependencies = [
   "rustc_ast_pretty",
+  "rustc_attr_ir",
   "rustc_attr_parsing",
 + "rustc_crate_store",
   "rustc_data_structures",
   "rustc_errors",
   "rustc_expand",
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 47b65f701..80d0006d8 100644
+index 3c75a9a47..08b58334a 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -47,12 +48,12 @@ index 47b65f701..80d0006d8 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_metadata/src/creader.rs b/compiler/rustc_metadata/src/creader.rs
-index 15ab4613d..8374c8da3 100644
+index 612ebc9d8..53c9a72c6 100644
 --- a/compiler/rustc_metadata/src/creader.rs
 +++ b/compiler/rustc_metadata/src/creader.rs
 @@ -20,7 +20,10 @@
- use rustc_index::IndexVec;
- use rustc_middle::bug;
+ use rustc_lint_defs as lint;
+ use rustc_lint_defs::builtin::UNUSED_CRATE_DEPENDENCIES;
  use rustc_middle::ty::data_structures::IndexSet;
 -use rustc_middle::ty::{TyCtxt, TyCtxtFeed};
 +use rustc_middle::ty::{
@@ -60,8 +61,8 @@ index 15ab4613d..8374c8da3 100644
 +    TyCtxtFeed,
 +};
  use rustc_proc_macro::bridge::client::Client as ProcMacroClient;
+ use rustc_session::Session;
  use rustc_session::config::mitigation_coverage::DeniedPartialMitigationLevel;
- use rustc_session::config::{
 @@ -78,6 +81,15 @@ pub struct CStore {
      /// Unused externs of the crate
      unused_externs: Vec<Symbol>,
@@ -78,7 +79,7 @@ index 15ab4613d..8374c8da3 100644
      used_extern_options: FxHashSet<Symbol>,
      /// Whether there was a failure in resolving crate,
      /// it's used to suppress some diagnostics that would otherwise too noisey.
-@@ -295,6 +307,90 @@ pub(crate) fn crate_dependencies_in_postorder(&self, cnum: CrateNum) -> IndexSet
+@@ -299,6 +311,90 @@ pub(crate) fn crate_dependencies_in_postorder(&self, cnum: CrateNum) -> IndexSet
          deps
      }
  
@@ -169,7 +170,7 @@ index 15ab4613d..8374c8da3 100644
      pub(crate) fn injected_panic_runtime(&self) -> Option<CrateNum> {
          self.injected_panic_runtime
      }
-@@ -553,6 +649,8 @@ pub fn new(metadata_loader: Box<MetadataLoaderDyn>) -> CStore {
+@@ -546,6 +642,8 @@ pub fn new(metadata_loader: Box<MetadataLoaderDyn>) -> CStore {
              hash_to_cnum: UnordMap::default(),
              resolved_externs: UnordMap::default(),
              unused_externs: Vec::new(),
@@ -178,36 +179,35 @@ index 15ab4613d..8374c8da3 100644
              used_extern_options: Default::default(),
              has_crate_resolve_with_fail: false,
          }
-@@ -968,14 +1066,19 @@ fn inject_panic_runtime(&mut self, tcx: TyCtxt<'_>, krate: &ast::Crate) {
-         // If we need a panic runtime, we try to find an existing one here. At
+@@ -996,10 +1094,11 @@ fn inject_panic_runtime(&mut self, tcx: TyCtxt<'_>, krate: &ast::Crate) {
          // the same time we perform some general validation of the DAG we've got
          // going such as ensuring everything has a compatible panic strategy.
--        let mut needs_panic_runtime = attr::contains_name(&krate.attrs, sym::needs_panic_runtime);
--        for (_cnum, data) in self.iter_crate_data() {
+         let mut found_panic_runtime = None;
+-        let mut needs_panic_runtime = is_std;
++        let mut external_conditions = Vec::new();
+         for (cnum, data) in self.iter_crate_data() {
 -            needs_panic_runtime |= data.needs_panic_runtime();
--        }
-+        let local_needs_panic_runtime = attr::contains_name(&krate.attrs, sym::needs_panic_runtime);
-+        // `inject_panic_runtime` considers every loaded crate, regardless of
-+        // its dependency kind. Preserve those exact positive causes so a
-+        // later source rewrite cannot treat this generated load as
-+        // unconditionally source-free.
-+        let external_conditions = self
-+            .iter_crate_data()
-+            .filter_map(|(cnum, data)| data.needs_panic_runtime().then_some(cnum))
-+            .collect::<Vec<_>>();
+-
++            if data.needs_panic_runtime() {
++                external_conditions.push(cnum);
++            }
+             if data.is_panic_runtime() && data.name() == name {
+                 found_panic_runtime = Some(cnum)
+             }
+@@ -1007,7 +1106,7 @@ fn inject_panic_runtime(&mut self, tcx: TyCtxt<'_>, krate: &ast::Crate) {
  
          // If we just don't need a panic runtime at all, then we're done here
          // and there's nothing else to do.
 -        if !needs_panic_runtime {
-+        if !local_needs_panic_runtime && external_conditions.is_empty() {
++        if !is_std && external_conditions.is_empty() {
              return;
          }
  
-@@ -1010,6 +1113,17 @@ fn inject_panic_runtime(&mut self, tcx: TyCtxt<'_>, krate: &ast::Crate) {
+@@ -1047,6 +1146,17 @@ fn inject_panic_runtime(&mut self, tcx: TyCtxt<'_>, krate: &ast::Crate) {
          ) else {
              return;
          };
-+        if local_needs_panic_runtime {
++        if is_std {
 +            self.record_compiler_generated_activation(cnum, CrateDepKind::Conditional, None);
 +        } else {
 +            for condition in external_conditions {
@@ -220,8 +220,8 @@ index 15ab4613d..8374c8da3 100644
 +        }
          let cdata = self.get_crate_data(cnum);
  
-         // Sanity check the loaded crate to ensure it is indeed a panic runtime
-@@ -1053,6 +1167,7 @@ fn inject_profiler_runtime(&mut self, tcx: TyCtxt<'_>) {
+         // Sanity check the loaded crate to ensure it is indeed a panic runtime.
+@@ -1092,6 +1202,7 @@ fn inject_profiler_runtime(&mut self, tcx: TyCtxt<'_>) {
          ) else {
              return;
          };
@@ -229,7 +229,7 @@ index 15ab4613d..8374c8da3 100644
          let cdata = self.get_crate_data(cnum);
  
          // Sanity check the loaded crate to ensure it is indeed a profiler runtime
-@@ -1169,14 +1284,17 @@ fn inject_forced_externs(&mut self, tcx: TyCtxt<'_>) {
+@@ -1208,14 +1319,17 @@ fn inject_forced_externs(&mut self, tcx: TyCtxt<'_>) {
          for (name, entry) in tcx.sess.opts.externs.iter() {
              if entry.force {
                  let name_interned = Symbol::intern(name);
@@ -249,7 +249,7 @@ index 15ab4613d..8374c8da3 100644
                  }
              }
          }
-@@ -1212,6 +1330,7 @@ fn inject_compiler_builtins(&mut self, tcx: TyCtxt<'_>, krate: &ast::Crate) {
+@@ -1251,6 +1365,7 @@ fn inject_compiler_builtins(&mut self, tcx: TyCtxt<'_>, krate: &ast::Crate) {
              info!("`compiler_builtins` not resolved");
              return;
          };
@@ -257,7 +257,7 @@ index 15ab4613d..8374c8da3 100644
  
          // Sanity check that the loaded crate is `#![compiler_builtins]`
          let cdata = self.get_crate_data(cnum);
-@@ -1309,7 +1428,7 @@ pub fn process_extern_crate(
+@@ -1348,7 +1463,7 @@ pub fn process_extern_crate(
          item: &ast::Item,
          def_id: LocalDefId,
          definitions: &Definitions,
@@ -266,7 +266,7 @@ index 15ab4613d..8374c8da3 100644
          match item.kind {
              ast::ItemKind::ExternCrate(orig_name, ident) => {
                  debug!("resolving extern crate stmt. ident: {} orig_name: {:?}", ident, orig_name);
-@@ -1340,7 +1459,10 @@ pub fn process_extern_crate(
+@@ -1379,7 +1494,10 @@ pub fn process_extern_crate(
                          dependency_of: LOCAL_CRATE,
                      },
                  );
@@ -279,10 +279,10 @@ index 15ab4613d..8374c8da3 100644
              _ => bug!(),
          }
 diff --git a/compiler/rustc_metadata/src/rmeta/decoder.rs b/compiler/rustc_metadata/src/rmeta/decoder.rs
-index f4d338059..6b63528ea 100644
+index 27b36c23d..8d1c211c9 100644
 --- a/compiler/rustc_metadata/src/rmeta/decoder.rs
 +++ b/compiler/rustc_metadata/src/rmeta/decoder.rs
-@@ -2002,6 +2002,15 @@ pub(crate) fn dependencies(&self) -> impl Iterator<Item = CrateNum> {
+@@ -2013,6 +2013,15 @@ pub(crate) fn dependencies(&self) -> impl Iterator<Item = CrateNum> {
          self.cnum_map.iter().copied()
      }
  
@@ -299,19 +299,10 @@ index f4d338059..6b63528ea 100644
          self.root.decode_target_modifiers(&self.blob).collect()
      }
 diff --git a/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs b/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
-index 8fe1d6561..d634a8c3a 100644
+index 154cf4f06..37e0d4a02 100644
 --- a/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
 +++ b/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
-@@ -4,7 +4,7 @@
- 
- use rustc_crate_store::{CrateStore, ExternCrate};
- use rustc_data_structures::fx::FxHashMap;
--use rustc_hir::attrs::Deprecation;
-+use rustc_hir::attrs::{Deprecation, NativeLibKind};
- use rustc_hir::def::{CtorKind, DefKind};
- use rustc_hir::def_id::{CrateNum, DefId, DefIdMap, LOCAL_CRATE};
- use rustc_hir::definitions::{DefKey, DefPath, DefPathHash};
-@@ -16,7 +16,9 @@
+@@ -15,13 +15,16 @@
  use rustc_middle::queries::ExternProviders;
  use rustc_middle::query::LocalCrate;
  use rustc_middle::ty::fast_reject::SimplifiedType;
@@ -322,7 +313,14 @@ index 8fe1d6561..d634a8c3a 100644
  use rustc_middle::util::Providers;
  use rustc_serialize::Decoder;
  use rustc_session::StableCrateId;
-@@ -342,6 +344,7 @@ fn into_args(self) -> (DefId, SimplifiedType) {
+ use rustc_span::def_id::ModId;
+ use rustc_span::hygiene::ExpnId;
+ use rustc_span::{Span, Symbol, bug, kw};
++use rustc_structures::NativeLibKind;
+ 
+ use super::{Decodable, DecodeIterator};
+ use crate::creader::{CStore, LoadedMacro};
+@@ -341,6 +344,7 @@ fn into_args(self) -> (DefId, SimplifiedType) {
      has_global_allocator => { cdata.root.has_global_allocator }
      // FIXME: to be replaced with externally_implementable_items below
      has_alloc_error_handler => { cdata.root.has_alloc_error_handler }
@@ -330,7 +328,7 @@ index 8fe1d6561..d634a8c3a 100644
      // FIXME: to be replaced with externally_implementable_items below
      has_panic_handler => { cdata.root.has_panic_handler }
  
-@@ -431,6 +434,77 @@ fn into_args(self) -> (DefId, SimplifiedType) {
+@@ -433,6 +437,77 @@ fn into_args(self) -> (DefId, SimplifiedType) {
      args_known_to_outlive_alias_params => { table }
  }
  
@@ -408,7 +406,7 @@ index 8fe1d6561..d634a8c3a 100644
  pub(in crate::rmeta) fn provide(providers: &mut Providers) {
      provide_cstore_hooks(providers);
      providers.queries = rustc_middle::query::Providers {
-@@ -589,11 +663,22 @@ pub(in crate::rmeta) fn provide(providers: &mut Providers) {
+@@ -591,11 +666,22 @@ pub(in crate::rmeta) fn provide(providers: &mut Providers) {
          dependency_formats: |tcx, ()| Arc::new(crate::dependency_format::calculate(tcx)),
          has_global_allocator: |tcx, LocalCrate| CStore::from_tcx(tcx).has_global_allocator(),
          has_alloc_error_handler: |tcx, LocalCrate| CStore::from_tcx(tcx).has_alloc_error_handler(),
@@ -431,23 +429,50 @@ index 8fe1d6561..d634a8c3a 100644
          crates: |tcx, ()| {
              // The loaded-crate list is now frozen in the query cache; stop
              // mutating the cstore and stable crate id map from here on.
+diff --git a/compiler/rustc_middle/src/middle/resolve.rs b/compiler/rustc_middle/src/middle/resolve.rs
+index e11945337..e18a383f4 100644
+--- a/compiler/rustc_middle/src/middle/resolve.rs
++++ b/compiler/rustc_middle/src/middle/resolve.rs
+@@ -17,7 +17,10 @@
+ use smallvec::SmallVec;
+ 
+ use crate::middle::privacy::EffectiveVisibilities;
+-use crate::ty::{MacroInvocationOrigin, MacroRuleDefinition, Visibility};
++use crate::ty::{
++    ExternPreludePathActivation, ExternalCrateLoad, MacroInvocationOrigin, MacroRuleDefinition,
++    Visibility,
++};
+ 
+ /// The result of resolving a path before lowering to HIR,
+ /// with "module" segments resolved and associated item
+@@ -171,6 +174,10 @@ pub struct ResolverGlobalCtxt {
+     // correct reachability logic is implemented for macros.
+     pub macro_reachable_adts: FxIndexMap<LocalDefId, FxIndexSet<LocalDefId>>,
+     pub extern_crate_map: UnordMap<LocalDefId, CrateNum>,
++    /// Effective root load kind for each explicit external-crate declaration.
++    pub extern_crate_loads: UnordMap<LocalDefId, ExternalCrateLoad>,
++    /// Finalized source paths that resolved a crate through the extern prelude.
++    pub extern_prelude_path_activations: Vec<ExternPreludePathActivation>,
+     pub maybe_unused_trait_imports: FxIndexSet<LocalDefId>,
+     /// Import/re-export chains selected by finalized non-macro path resolution.
+     ///
 diff --git a/compiler/rustc_middle/src/queries.rs b/compiler/rustc_middle/src/queries.rs
-index dd1944954..a13ea7d99 100644
+index 0533efea1..72cb2f977 100644
 --- a/compiler/rustc_middle/src/queries.rs
 +++ b/compiler/rustc_middle/src/queries.rs
-@@ -122,8 +122,9 @@
+@@ -124,8 +124,9 @@
  use crate::ty::print::PrintTraitRefExt;
  use crate::ty::util::AlwaysRequiresDrop;
  use crate::ty::{
 -    self, CrateInherentImpls, GenericArg, GenericArgsRef, LitToConstInput, PseudoCanonicalInput,
--    SizedTraitKind, Ty, TyCtxt, TyCtxtFeed,
+-    RequiredDepth, SizedTraitKind, Ty, TyCtxt, TyCtxtFeed,
 +    self, CompilerGeneratedCrateActivation, CompilerMetadataProvider, CompilerMetadataRequirement,
 +    CrateInherentImpls, ExternalCrateDependency, ExternalCrateLoad, GenericArg, GenericArgsRef,
-+    LitToConstInput, PseudoCanonicalInput, SizedTraitKind, Ty, TyCtxt, TyCtxtFeed,
++    LitToConstInput, PseudoCanonicalInput, RequiredDepth, SizedTraitKind, Ty, TyCtxt, TyCtxtFeed,
  };
  use crate::{mir, thir};
  
-@@ -1897,6 +1898,18 @@
+@@ -1928,6 +1929,18 @@ fn describe_as_module(def_id: impl Into<LocalDefId>, tcx: TyCtxt<'_>) -> String
          desc { "checking if the crate has_alloc_error_handler" }
          separate_provide_extern
      }
@@ -466,7 +491,7 @@ index dd1944954..a13ea7d99 100644
      query has_panic_handler(_: CrateNum) -> bool {
          desc { "checking if the crate has_panic_handler" }
          separate_provide_extern
-@@ -2423,6 +2436,18 @@
+@@ -2452,6 +2465,18 @@ fn describe_as_module(def_id: impl Into<LocalDefId>, tcx: TyCtxt<'_>) -> String
          eval_always
          desc { "generating a postorder list of CrateNums" }
      }
@@ -486,7 +511,7 @@ index dd1944954..a13ea7d99 100644
      /// is marked as a private dependency
      query is_private_dep(c: CrateNum) -> bool {
 diff --git a/compiler/rustc_middle/src/query/keys.rs b/compiler/rustc_middle/src/query/keys.rs
-index d907da1b8..8a4f5fe93 100644
+index 327a5c39a..dd90ef76a 100644
 --- a/compiler/rustc_middle/src/query/keys.rs
 +++ b/compiler/rustc_middle/src/query/keys.rs
 @@ -115,6 +115,12 @@ fn as_local_key(&self) -> Option<Self::LocalQueryKey> {
@@ -503,10 +528,10 @@ index d907da1b8..8a4f5fe93 100644
      type Cache<V> = VecCache<Self, V, DepNodeIndex>;
  
 diff --git a/compiler/rustc_middle/src/ty/context.rs b/compiler/rustc_middle/src/ty/context.rs
-index 75aa5aaaa..64624bc22 100644
+index 5cd7322ce..4d1fb4e2f 100644
 --- a/compiler/rustc_middle/src/ty/context.rs
 +++ b/compiler/rustc_middle/src/ty/context.rs
-@@ -2822,6 +2822,8 @@ pub fn is_entrypoint(self, def_id: DefId) -> bool {
+@@ -2961,6 +2961,8 @@ pub fn is_entrypoint(self, def_id: DefId) -> bool {
  pub fn provide(providers: &mut Providers) {
      providers.is_panic_runtime = |tcx, LocalCrate| find_attr!(tcx, crate, PanicRuntime);
      providers.is_compiler_builtins = |tcx, LocalCrate| find_attr!(tcx, crate, CompilerBuiltins);
@@ -516,31 +541,20 @@ index 75aa5aaaa..64624bc22 100644
          // We want to check if the panic handler was defined in this crate
          tcx.lang_items().panic_impl().is_some_and(|did| did.is_local())
 diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
-index 03caf718a..13c09c12f 100644
+index 59c2cf639..dd39f0b38 100644
 --- a/compiler/rustc_middle/src/ty/mod.rs
 +++ b/compiler/rustc_middle/src/ty/mod.rs
-@@ -31,6 +31,7 @@
- use rustc_ast::node_id::NodeMap;
- use rustc_ast::{self as ast, NodeId};
+@@ -32,6 +32,7 @@
  pub use rustc_ast_ir::{Movability, Mutability, try_visit};
+ use rustc_attr_ir::lang_items::LangItem;
+ use rustc_attr_ir::{self as attr, find_attr};
 +use rustc_crate_store::CrateDepKind;
- use rustc_data_structures::fx::{FxHashSet, FxIndexMap, FxIndexSet};
+ use rustc_data_structures::fx::{FxHashSet, FxIndexMap};
  use rustc_data_structures::intern::Interned;
  use rustc_data_structures::stable_hash::{StableHash, StableHashCtxt, StableHasher};
-@@ -183,6 +184,10 @@ pub struct ResolverGlobalCtxt {
-     // correct reachability logic is implemented for macros.
-     pub macro_reachable_adts: FxIndexMap<LocalDefId, FxIndexSet<LocalDefId>>,
-     pub extern_crate_map: UnordMap<LocalDefId, CrateNum>,
-+    /// Effective root load kind for each explicit external-crate declaration.
-+    pub extern_crate_loads: UnordMap<LocalDefId, ExternalCrateLoad>,
-+    /// Finalized source paths that resolved a crate through the extern prelude.
-+    pub extern_prelude_path_activations: Vec<ExternPreludePathActivation>,
-     pub maybe_unused_trait_imports: FxIndexSet<LocalDefId>,
-     /// Import/re-export chains selected by finalized non-macro path resolution.
-     ///
-@@ -215,6 +220,71 @@ pub struct ResolverGlobalCtxt {
-     pub delegation_infos: FxIndexMap<LocalDefId, DelegationInfo>,
- }
+@@ -165,6 +166,71 @@
+ 
+ // Data types
  
 +#[derive(Clone, Copy, Debug, Eq, PartialEq, StableHash)]
 +pub struct ExternPreludePathActivation {
@@ -607,26 +621,26 @@ index 03caf718a..13c09c12f 100644
 +    MissingLangItem(LangItem),
 +}
 +
- #[derive(Debug, StableHash)]
- pub struct ResolvedImportUse {
-     pub owner: LocalDefId,
+ #[derive(Clone, Copy, Debug, Eq, PartialEq, StableHash)]
+ pub enum MacroInvocationFragmentKind {
+     OptExpr,
 diff --git a/compiler/rustc_resolve/Cargo.toml b/compiler/rustc_resolve/Cargo.toml
-index bafff3ec6..d4c324da7 100644
+index a635f7853..c03e8a4ab 100644
 --- a/compiler/rustc_resolve/Cargo.toml
 +++ b/compiler/rustc_resolve/Cargo.toml
-@@ -14,6 +14,7 @@ rustc_arena = { path = "../rustc_arena" }
- rustc_ast = { path = "../rustc_ast" }
+@@ -15,6 +15,7 @@ rustc_ast = { path = "../rustc_ast" }
  rustc_ast_pretty = { path = "../rustc_ast_pretty" }
+ rustc_attr_ir = { path = "../rustc_attr_ir" }
  rustc_attr_parsing = { path = "../rustc_attr_parsing" }
 +rustc_crate_store = { path = "../rustc_crate_store" }
  rustc_data_structures = { path = "../rustc_data_structures" }
  rustc_errors = { path = "../rustc_errors" }
  rustc_expand = { path = "../rustc_expand" }
 diff --git a/compiler/rustc_resolve/src/build_reduced_graph.rs b/compiler/rustc_resolve/src/build_reduced_graph.rs
-index ad00003af..81c9d7ff2 100644
+index 09d7f5dd1..9b2c24f42 100644
 --- a/compiler/rustc_resolve/src/build_reduced_graph.rs
 +++ b/compiler/rustc_resolve/src/build_reduced_graph.rs
-@@ -1021,9 +1021,10 @@ fn build_reduced_graph_for_extern_crate(
+@@ -1023,9 +1023,10 @@ fn build_reduced_graph_for_extern_crate(
                  local_def_id,
                  &tcx.definitions_untracked(),
              );
@@ -641,10 +655,10 @@ index ad00003af..81c9d7ff2 100644
          }
          .map(|module| {
 diff --git a/compiler/rustc_resolve/src/ident.rs b/compiler/rustc_resolve/src/ident.rs
-index b607803bf..ce2ccbeb7 100644
+index 94020d42a..eeef34ff8 100644
 --- a/compiler/rustc_resolve/src/ident.rs
 +++ b/compiler/rustc_resolve/src/ident.rs
-@@ -735,7 +735,11 @@ fn resolve_ident_in_scope<'r>(
+@@ -737,7 +737,11 @@ fn resolve_ident_in_scope<'r>(
                  }
              }
              Scope::ExternPreludeFlags => {
@@ -657,46 +671,41 @@ index b607803bf..ce2ccbeb7 100644
                      Some(decl) => Ok(decl),
                      None => Err(Determinacy::Determined),
                  }
-@@ -1032,7 +1036,11 @@ pub(crate) fn resolve_ident_in_module<'r>(
-             ModuleOrUniformRoot::OpenModule(sym) => {
-                 let open_ns_name = format!("{}::{}", sym.as_str(), ident.name);
-                 let ns_ident = IdentKey::with_root_ctxt(Symbol::intern(&open_ns_name));
--                match self.extern_prelude_get_flag(ns_ident, ident.span, finalize.is_some()) {
-+                match self.extern_prelude_get_flag(
-+                    ns_ident,
-+                    ident.span,
-+                    finalize.map(|finalize| finalize.path_span),
-+                ) {
-                     Some(decl) => Ok(decl),
-                     None => Err(Determinacy::Determined),
-                 }
+@@ -1046,7 +1050,11 @@ pub(crate) fn resolve_ident_in_module<'r>(
+ 
+                     let open_ns_name = format!("{}::{}", sym.as_str(), ident.name);
+                     let ns_ident = IdentKey::with_root_ctxt(Symbol::intern(&open_ns_name));
+-                    match self.extern_prelude_get_flag(ns_ident, ident.span, finalize.is_some()) {
++                    match self.extern_prelude_get_flag(
++                        ns_ident,
++                        ident.span,
++                        finalize.map(|finalize| finalize.path_span),
++                    ) {
+                         Some(decl) => Ok(decl),
+                         None => Err(Determined),
+                     }
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index bddb6a0f1..01be580dc 100644
+index 7abcbb328..e6a4cc848 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
-@@ -43,6 +43,7 @@
-     self as ast, AngleBracketedArg, CRATE_NODE_ID, Crate, DUMMY_NODE_ID, Expr, ExprKind,
+@@ -44,6 +44,7 @@
      GenericArg, GenericArgs, Generics, NodeId, Path, attr,
  };
+ use rustc_attr_ir::{StrippedCfgItem, find_attr};
 +use rustc_crate_store::CrateDepKind;
  use rustc_data_structures::fx::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet, default};
  use rustc_data_structures::intern::Interned;
  use rustc_data_structures::steal::Steal;
-@@ -65,9 +66,10 @@
- use rustc_middle::middle::privacy::EffectiveVisibilities;
+@@ -68,7 +69,7 @@
+ };
  use rustc_middle::query::Providers;
  use rustc_middle::ty::{
--    self, DelegationInfo, MacroImportKind, MacroImportStep, MacroInvocationOrigin,
--    MacroResolvedImportUse, MainDefinition, PerOwnerResolverData, RegisteredTools,
--    ResolvedImportUse, ResolverAstLowering, ResolverGlobalCtxt, TyCtxt, TyCtxtFeed, Visibility,
-+    self, DelegationInfo, ExternPreludePathActivation, ExternalCrateLoad, MacroImportKind,
-+    MacroImportStep, MacroInvocationOrigin, MacroResolvedImportUse, MainDefinition,
-+    PerOwnerResolverData, RegisteredTools, ResolvedImportUse, ResolverAstLowering,
-+    ResolverGlobalCtxt, TyCtxt, TyCtxtFeed, Visibility,
+-    self, MacroImportKind, MacroImportStep, MacroInvocationOrigin, MacroResolvedImportUse,
++    self, ExternPreludePathActivation, ExternalCrateLoad, MacroImportKind, MacroImportStep, MacroInvocationOrigin, MacroResolvedImportUse,
+     RegisteredTools, TyCtxt, TyCtxtFeed, Visibility,
  };
- use rustc_middle::{bug, span_bug};
- use rustc_session::config::CrateType;
-@@ -1372,6 +1374,9 @@ pub struct Resolver<'ra, 'tcx> {
+ use rustc_span::def_id::{LocalModId, ModId};
+@@ -1394,6 +1395,9 @@ pub struct Resolver<'ra, 'tcx> {
      /// Finalized import/re-export provenance for semantic, non-macro paths.
      resolved_import_uses: Vec<ResolvedImportUse> = Vec::new(),
  
@@ -706,7 +715,7 @@ index bddb6a0f1..01be580dc 100644
      /// Exact source origins for successfully resolved macro invocations.
      macro_invocation_origins: UnordMap<ExpnId, MacroInvocationOrigin> = Default::default(),
  
-@@ -1383,6 +1388,8 @@ pub struct Resolver<'ra, 'tcx> {
+@@ -1405,6 +1409,8 @@ pub struct Resolver<'ra, 'tcx> {
  
      /// `CrateNum` resolutions of `extern crate` items.
      extern_crate_map: UnordMap<LocalDefId, CrateNum> = Default::default(),
@@ -715,7 +724,7 @@ index bddb6a0f1..01be580dc 100644
      module_children: LocalDefIdMap<Vec<ModChild>> = Default::default(),
      ambig_module_children: LocalDefIdMap<Vec<AmbigModChild>> = Default::default(),
  
-@@ -1972,6 +1979,8 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
+@@ -2008,6 +2014,8 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
          let proc_macros = self.proc_macros;
          let expn_that_defined = self.expn_that_defined;
          let extern_crate_map = self.extern_crate_map;
@@ -724,7 +733,7 @@ index bddb6a0f1..01be580dc 100644
          let maybe_unused_trait_imports = self.maybe_unused_trait_imports;
          let resolved_import_uses = self.resolved_import_uses;
          let macro_invocation_origins = self.macro_invocation_origins;
-@@ -2001,6 +2010,8 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
+@@ -2038,6 +2046,8 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
              effective_visibilities,
              macro_reachable_adts: self.macro_reachable_adts,
              extern_crate_map,
@@ -733,7 +742,7 @@ index bddb6a0f1..01be580dc 100644
              module_children: self.module_children,
              ambig_module_children: self.ambig_module_children,
              glob_map,
-@@ -2561,52 +2572,72 @@ fn extern_prelude_get_item<'r>(
+@@ -2603,53 +2613,73 @@ fn extern_prelude_get_item<'r>(
          })
      }
  
@@ -748,7 +757,8 @@ index bddb6a0f1..01be580dc 100644
      ) -> Option<Decl<'ra>> {
 -        let entry = self.extern_prelude.get(&ident);
 -        entry.and_then(|entry| entry.flag_decl.as_ref()).and_then(|flag_decl| {
--            let (pending_decl, finalized, is_open) = flag_decl.get();
+-            let mut flag_decl = flag_decl.lock(); // Lock for this entire process
+-            let (pending_decl, finalized, is_open) = *flag_decl;
 -            let decl = match pending_decl {
 -                PendingDecl::Ready(decl) => {
 -                    if finalize && !finalized && !is_open {
@@ -773,7 +783,8 @@ index bddb6a0f1..01be580dc 100644
 +            .get(&ident)
 +            .and_then(|entry| entry.flag_decl.as_ref())
 +            .map(|flag_decl| {
-+                let (pending_decl, finalized, is_open) = flag_decl.get();
++                let mut flag_decl = flag_decl.lock();
++                let (pending_decl, finalized, is_open) = *flag_decl;
 +                let decl = match pending_decl {
 +                    PendingDecl::Ready(decl) => {
 +                        if finalize && !finalized && !is_open {
@@ -817,7 +828,7 @@ index bddb6a0f1..01be580dc 100644
                      }
 -                }
 +                };
-+                flag_decl.set((PendingDecl::Ready(decl), finalize || finalized, is_open));
++                *flag_decl = (PendingDecl::Ready(decl), finalize || finalized, is_open);
 +                (decl, decl.or_else(|| finalize.then_some(self.dummy_decl)))
 +            });
 +        let (decl, result) = outcome?;
@@ -831,7 +842,7 @@ index bddb6a0f1..01be580dc 100644
 +                crate_num,
 +                kind: self.cstore().direct_activation_kind(crate_num, CrateDepKind::Unconditional),
              };
--            flag_decl.set((PendingDecl::Ready(decl), finalize || finalized, is_open));
+-            *flag_decl = (PendingDecl::Ready(decl), finalize || finalized, is_open);
 -            decl.or_else(|| finalize.then_some(self.dummy_decl))
 -        })
 +            self.get_mut()
@@ -844,10 +855,10 @@ index bddb6a0f1..01be580dc 100644
      /// Rustdoc uses this to resolve doc link paths in a recoverable way. `PathResult<'a>`
 diff --git a/tests/ui-fulldeps/external-crate-load-requirements.rs b/tests/ui-fulldeps/external-crate-load-requirements.rs
 new file mode 100644
-index 000000000..a303fabe9
+index 000000000..68da1a812
 --- /dev/null
 +++ b/tests/ui-fulldeps/external-crate-load-requirements.rs
-@@ -0,0 +1,727 @@
+@@ -0,0 +1,729 @@
 +//@ edition: 2024
 +//@ run-pass
 +//@ run-flags: {{sysroot-base}} {{target-linker}}
@@ -1195,6 +1206,7 @@ index 000000000..a303fabe9
 +    .unwrap();
 +    let mut conditional_extra = vec![
 +        extern_arg("needs_panic_only", &needs_panic_only),
++        format!("--extern=force:global_allocator_provider={}", global_allocator.display()),
 +        "-Cpanic=abort".to_string(),
 +        "--crate-type=dylib".to_string(),
 +        "--emit=metadata".to_string(),
@@ -1225,6 +1237,7 @@ index 000000000..a303fabe9
 +    )
 +    .unwrap();
 +    let mut local_extra = vec![
++        format!("--extern=force:global_allocator_provider={}", global_allocator.display()),
 +        "-Cpanic=abort".to_string(),
 +        "--crate-type=dylib".to_string(),
 +        "--emit=metadata".to_string(),

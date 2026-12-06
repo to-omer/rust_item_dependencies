@@ -6,12 +6,13 @@ use rustc_hir as hir;
 use rustc_hir::def::{DefKind, Namespace, Res};
 use rustc_hir::def_id::{CRATE_DEF_ID, DefId, LocalDefId};
 use rustc_hir::definitions::DefPathData;
-use rustc_hir::intravisit::{self, FnKind, Visitor, VisitorExt};
+use rustc_hir::intravisit::{self, FnKind, Visitor};
 use rustc_interface::interface::Compiler;
 use rustc_middle::hir::nested_filter;
 #[cfg(rust_item_dependencies_patched)]
-use rustc_middle::metadata::Reexport;
+use rustc_middle::middle::resolve::Reexport;
 use rustc_middle::ty::{self, GenericArgKind, Ty, TyCtxt, TypeVisitableExt};
+use rustc_span::symbol::kw;
 use rustc_span::{ExpnId, Span};
 
 use crate::expansions::{MacroProvenance, collect_macro_provenance};
@@ -491,6 +492,11 @@ impl<'tcx> Visitor<'tcx> for HirDefinitionCollector<'tcx> {
         intravisit::walk_item(self, item);
     }
 
+    fn visit_use(&mut self, tree: &'tcx hir::UseTree<'tcx>, id: hir::HirId, def_id: LocalDefId) {
+        self.definitions.insert(raw_local_id(def_id));
+        intravisit::walk_use(self, tree, id);
+    }
+
     fn visit_trait_item(&mut self, item: &'tcx hir::TraitItem<'tcx>) {
         self.definitions.insert(raw_local_id(item.owner_id.def_id));
         intravisit::walk_trait_item(self, item);
@@ -566,12 +572,12 @@ fn definition_kind(
         DefKind::AssocTy => DefinitionKind::AssociatedType,
         DefKind::TyParam => DefinitionKind::TypeParameter,
         DefKind::Fn => DefinitionKind::Function,
-        DefKind::Const { .. } => DefinitionKind::Const,
+        DefKind::Const => DefinitionKind::Const,
         DefKind::ConstParam => DefinitionKind::ConstParameter,
         DefKind::Static { .. } => DefinitionKind::Static,
         DefKind::Ctor(..) => DefinitionKind::Constructor,
         DefKind::AssocFn => DefinitionKind::AssociatedFunction,
-        DefKind::AssocConst { .. } => DefinitionKind::AssociatedConst,
+        DefKind::AssocConst => DefinitionKind::AssociatedConst,
         DefKind::Macro(..) => DefinitionKind::Macro,
         DefKind::ExternCrate => DefinitionKind::ExternCrate,
         DefKind::Use => DefinitionKind::Use,
@@ -606,6 +612,7 @@ fn definition_kind(
             }
         }
         DefKind::SyntheticCoroutineBody => DefinitionKind::SyntheticCoroutineBody,
+        DefKind::TestBinderConstraints => return Err(DefinitionError::IncompleteDefinition),
     })
 }
 
@@ -704,9 +711,35 @@ fn definition_origin(
         &context.source.offsets,
         span.source_callsite(),
     )?;
-    let unit = source_unit_for_definition(context.source, range, kind)
+    Ok((
+        written_definition_origin(context.source, range, kind)?,
+        None,
+    ))
+}
+
+fn written_definition_origin(
+    source: &SourceInventory,
+    mut anchor: ByteRange,
+    kind: DefinitionKind,
+) -> Result<DefinitionOrigin, DefinitionError> {
+    let unit = source_unit_for_definition(source, anchor, kind)
         .ok_or(DefinitionError::IncompleteDefinition)?;
-    Ok((written_origin(unit, range), None))
+    if kind == DefinitionKind::Use && unit.kind == WrittenUnitKind::UseItem && anchor.is_empty() {
+        // rustc anchors a group without a prefix immediately before its opener.
+        // The opener can witness whether the group survives a source rewrite.
+        let start = source
+            .original
+            .get(anchor.start as usize..unit.full_range.end as usize)
+            .ok_or(DefinitionError::InvalidSource)?;
+        anchor.end += if start.starts_with('{') {
+            1
+        } else if start.starts_with("::") {
+            2
+        } else {
+            return Err(DefinitionError::IncompleteDefinition);
+        };
+    }
+    Ok(written_origin(unit, anchor))
 }
 
 #[cfg(rust_item_dependencies_patched)]
@@ -742,10 +775,17 @@ fn written_target_definition_origin(
     if !target_range.contains(range) {
         return Ok(None);
     }
-    let unit = source_unit_for_definition(source, range, kind)
-        .filter(|unit| unit.kind != WrittenUnitKind::CrateRoot)
-        .ok_or(DefinitionError::IncompleteDefinition)?;
-    Ok(Some(written_origin(unit, range)))
+    let origin = written_definition_origin(source, range, kind)?;
+    if matches!(
+        origin,
+        DefinitionOrigin::Written {
+            unit_kind: WrittenUnitKind::CrateRoot,
+            ..
+        }
+    ) {
+        return Err(DefinitionError::IncompleteDefinition);
+    }
+    Ok(Some(origin))
 }
 
 #[cfg(not(rust_item_dependencies_patched))]
@@ -1596,13 +1636,49 @@ impl HirEdgeCollector<'_, '_> {
         }
     }
 
+    fn record_use_tree(
+        &mut self,
+        tree: &hir::UseTree<'_>,
+        definition: LocalDefId,
+        visibility_span: Span,
+        outer_resolution: Option<Res>,
+    ) {
+        self.with_definition(definition, |this| {
+            this.record_visibility(definition, visibility_span);
+            let prefix = tree.prefix;
+            match tree.kind {
+                hir::UseKind::Single(_) | hir::UseKind::Glob => {
+                    for resolution in prefix.res.present_items() {
+                        this.record_res(resolution, prefix.span);
+                    }
+                }
+                hir::UseKind::Nested { items } => {
+                    // Group prefixes have no import resolution of their own. An empty
+                    // group still depends on the final segment of its effective path.
+                    let resolution = prefix
+                        .segments
+                        .last()
+                        .filter(|segment| segment.ident.name != kw::PathRoot)
+                        .map(|segment| segment.res)
+                        .or(outer_resolution);
+                    if items.is_empty() {
+                        if let Some(resolution) = resolution {
+                            this.record_res(resolution, prefix.span);
+                        }
+                    } else {
+                        for (child, _, child_def_id) in items {
+                            this.record_use_tree(child, *child_def_id, visibility_span, resolution);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     fn body_context(&self) -> DependencyKind {
         match self.current.map(|definition| self.tcx.def_kind(definition)) {
             Some(
-                DefKind::Const { .. }
-                | DefKind::AssocConst { .. }
-                | DefKind::AnonConst
-                | DefKind::Static { .. },
+                DefKind::Const | DefKind::AssocConst | DefKind::AnonConst | DefKind::Static { .. },
             ) => DependencyKind::ConstExpression,
             _ => DependencyKind::ValuePath,
         }
@@ -1628,6 +1704,12 @@ impl<'tcx> Visitor<'tcx> for HirEdgeCollector<'_, 'tcx> {
 
     fn visit_item(&mut self, item: &'tcx hir::Item<'tcx>) {
         let context = match item.kind {
+            hir::ItemKind::Use(tree) => {
+                self.with_context(DependencyKind::TypePath, |this| {
+                    this.record_use_tree(&tree, item.owner_id.def_id, item.vis_span, None);
+                });
+                return;
+            }
             hir::ItemKind::Impl(_) => DependencyKind::ImplSelfType,
             hir::ItemKind::Trait { .. } | hir::ItemKind::TraitAlias(..) => {
                 DependencyKind::SuperTrait
@@ -2257,7 +2339,8 @@ fn collect_generic_references<'tcx>(
                 ty::ConstKind::Alias(_, alias) => {
                     let definition = match alias.kind {
                         ty::AliasConstKind::Projection { def_id }
-                        | ty::AliasConstKind::Inherent { def_id }
+                        | ty::AliasConstKind::InherentSelf { def_id }
+                        | ty::AliasConstKind::InherentImpl { def_id }
                         | ty::AliasConstKind::Free { def_id }
                         | ty::AliasConstKind::Anon { def_id } => def_id,
                     };
@@ -2681,6 +2764,32 @@ mod exact_tests {
         edges: BTreeSet<EdgeRef>,
     }
 
+    impl EdgeRef {
+        fn is_external_import_step(&self) -> bool {
+            self.kind == DependencyKind::ImportLeaf && matches!(self.to, TargetRef::External(_))
+        }
+    }
+
+    impl GraphRef {
+        // The standard library can reexport the same public item through different
+        // internal imports. Exact source-graph tests compare the editable imports
+        // and the endpoints they resolve to.
+        fn without_external_import_steps(mut self) -> Self {
+            self.edges.retain(|edge| !edge.is_external_import_step());
+            let referenced = self
+                .edges
+                .iter()
+                .filter_map(|edge| match &edge.to {
+                    TargetRef::External(definition) => Some(definition),
+                    TargetRef::Local(_) => None,
+                })
+                .collect::<BTreeSet<_>>();
+            self.external_definitions
+                .retain(|definition| referenced.contains(definition));
+            self
+        }
+    }
+
     #[test]
     fn reports_exact_path_constructor_and_callable_dependencies() {
         let source = include_str!("../tests/fixtures/definitions/path_resolution.rs");
@@ -2937,7 +3046,10 @@ mod exact_tests {
         let source = include_str!("../tests/fixtures/definitions/dispatch_resolution.rs");
         let graph = inspect(source);
         let expected = expected_dispatch_graph(source);
-        assert_eq!(project_graph(&graph), expected);
+        assert_eq!(
+            project_graph(&graph).without_external_import_steps(),
+            expected
+        );
     }
 
     #[test]
@@ -2952,7 +3064,7 @@ mod exact_tests {
     fn reports_exact_operator_index_and_callable_dependencies() {
         let source = include_str!("../tests/fixtures/definitions/operator_resolution.rs");
         let graph = inspect(source);
-        let actual = project_graph(&graph);
+        let actual = project_graph(&graph).without_external_import_steps();
         let expected_definitions = expected_operator_definitions(source);
         let expected_edges = expected_operator_target_edges(source, &expected_definitions);
 
@@ -3212,7 +3324,7 @@ mod exact_tests {
     fn reports_exact_macro_import_paths_and_chains() {
         let source = include_str!("../tests/fixtures/compiler/macro_import_provenance.rs");
         let graph = inspect(source);
-        let actual = project_graph(&graph);
+        let actual = project_graph(&graph).without_external_import_steps();
 
         assert_eq!(
             edges_of_kinds(
@@ -4925,7 +5037,7 @@ mod exact_tests {
                 marker_in(source, "use core::ops::{Add, Index};", "Add"),
                 WrittenUnitKind::UseLeaf,
                 0,
-                Some(&root),
+                Some(&use_item),
             ),
             None,
             0,
@@ -4936,7 +5048,7 @@ mod exact_tests {
                 marker_in(source, "use core::ops::{Add, Index};", "Index"),
                 WrittenUnitKind::UseLeaf,
                 1,
-                Some(&root),
+                Some(&use_item),
             ),
             None,
             0,
@@ -6811,11 +6923,7 @@ mod exact_tests {
             None,
             0,
         );
-        let nested_name = marker_in(source, use_item_text, "nested");
-        let nested_use_anchor = ByteRange {
-            start: outer_use_anchor.start,
-            end: nested_name.end,
-        };
+        let nested_use_anchor = marker_in(source, use_item_text, "nested");
         let nested_use = named(
             written_with_anchor(
                 DefinitionKind::Use,
@@ -6823,7 +6931,7 @@ mod exact_tests {
                 nested_use_anchor,
                 WrittenUnitKind::UseItem,
                 0,
-                Some(&root),
+                Some(&outer_use),
             ),
             None,
             0,
@@ -6837,7 +6945,7 @@ mod exact_tests {
                 direct_use_anchor,
                 WrittenUnitKind::UseLeaf,
                 0,
-                Some(&root),
+                Some(&outer_use),
             ),
             None,
             0,
@@ -6851,7 +6959,7 @@ mod exact_tests {
                 renamed_use_anchor,
                 WrittenUnitKind::UseLeaf,
                 1,
-                Some(&root),
+                Some(&outer_use),
             ),
             None,
             0,
@@ -6868,7 +6976,7 @@ mod exact_tests {
                 glob_use_anchor,
                 WrittenUnitKind::UseLeaf,
                 2,
-                Some(&root),
+                Some(&outer_use),
             ),
             None,
             0,
@@ -6882,7 +6990,7 @@ mod exact_tests {
                 trait_use_anchor,
                 WrittenUnitKind::UseLeaf,
                 3,
-                Some(&root),
+                Some(&outer_use),
             ),
             None,
             0,
@@ -7043,13 +7151,13 @@ mod exact_tests {
                 ),
                 edge(
                     &nested_use,
-                    TargetRef::Local(root.clone()),
+                    TargetRef::Local(outer_use.clone()),
                     DependencyKind::Parent,
                     [nested_use_anchor],
                 ),
                 edge(
                     &direct_use,
-                    TargetRef::Local(root.clone()),
+                    TargetRef::Local(outer_use.clone()),
                     DependencyKind::Parent,
                     [direct_use_anchor],
                 ),
@@ -7061,7 +7169,7 @@ mod exact_tests {
                 ),
                 edge(
                     &renamed_use,
-                    TargetRef::Local(root.clone()),
+                    TargetRef::Local(outer_use.clone()),
                     DependencyKind::Parent,
                     [renamed_use_anchor],
                 ),
@@ -7073,7 +7181,7 @@ mod exact_tests {
                 ),
                 edge(
                     &glob_use,
-                    TargetRef::Local(root.clone()),
+                    TargetRef::Local(outer_use.clone()),
                     DependencyKind::Parent,
                     [glob_use_anchor],
                 ),
@@ -7085,7 +7193,7 @@ mod exact_tests {
                 ),
                 edge(
                     &trait_use,
-                    TargetRef::Local(root.clone()),
+                    TargetRef::Local(outer_use),
                     DependencyKind::Parent,
                     [trait_use_anchor],
                 ),

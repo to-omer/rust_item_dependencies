@@ -1,4 +1,4 @@
-From 0e16dfeac245241058b63ff95489c7d40038477a Mon Sep 17 00:00:00 2001
+From 2dffca577cb94f532b997be34b76fbaa6d9cf673 Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Thu, 13 Aug 2026 01:50:00 +0900
 Subject: [PATCH] rustc: expose macro invocation dependency owners
@@ -12,10 +12,10 @@ Subject: [PATCH] rustc: expose macro invocation dependency owners
  5 files changed, 21 insertions(+), 4 deletions(-)
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index a65d33347..78388bf5a 100644
+index 4081129e3..e926b5b6f 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -25,10 +25,10 @@ index a65d33347..78388bf5a 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
-index e2e732748..242eed4f1 100644
+index 947d19fb0..b78bcb004 100644
 --- a/compiler/rustc_middle/src/ty/mod.rs
 +++ b/compiler/rustc_middle/src/ty/mod.rs
-@@ -286,6 +286,8 @@ pub struct MacroResolvedImportUse {
+@@ -229,6 +229,8 @@ pub struct MacroResolvedImportUse {
  pub struct MacroInvocationOrigin {
      /// Expansion whose output contained this invocation when it was collected.
      pub discovered_in_expansion: ExpnId,
@@ -38,10 +38,10 @@ index e2e732748..242eed4f1 100644
      ///
      /// For a written statement or item macro this includes its trailing semicolon.
 diff --git a/compiler/rustc_resolve/src/def_collector.rs b/compiler/rustc_resolve/src/def_collector.rs
-index 97ca994c3..32453a629 100644
+index f3329c3d0..1db0be58f 100644
 --- a/compiler/rustc_resolve/src/def_collector.rs
 +++ b/compiler/rustc_resolve/src/def_collector.rs
-@@ -68,10 +68,20 @@ pub(super) fn create_def(
+@@ -67,10 +67,20 @@ pub(super) fn create_def(
  
      fn with_parent<F: FnOnce(&mut Self)>(&mut self, parent_def: LocalDefId, f: F) {
          let orig_parent_def = mem::replace(&mut self.invocation_parent.parent_def, parent_def);
@@ -62,7 +62,7 @@ index 97ca994c3..32453a629 100644
      pub(super) fn with_owner<F: FnOnce(&mut Self, TyCtxtFeed<'tcx, LocalDefId>)>(
          &mut self,
          owner: NodeId,
-@@ -368,7 +378,7 @@ fn visit_generic_param(&mut self, param: &'a GenericParam) {
+@@ -372,7 +382,7 @@ fn visit_generic_param(&mut self, param: &'a GenericParam) {
              GenericParamKind::Type { .. } => DefKind::TyParam,
              GenericParamKind::Const { .. } => DefKind::ConstParam,
          };
@@ -71,7 +71,7 @@ index 97ca994c3..32453a629 100644
  
          // impl-Trait can happen inside generic parameters, like
          // ```
-@@ -376,8 +386,10 @@ fn visit_generic_param(&mut self, param: &'a GenericParam) {
+@@ -380,8 +390,10 @@ fn visit_generic_param(&mut self, param: &'a GenericParam) {
          // ```
          //
          // In that case, the impl-trait is lowered as an additional generic parameter.
@@ -85,7 +85,7 @@ index 97ca994c3..32453a629 100644
      }
  
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index 6de5aa2bd..a03cf47d3 100644
+index 5c736534d..cb605ddfe 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
 @@ -189,6 +189,7 @@ fn module(module: LocalModule<'ra>, arenas: &'ra ResolverArenas<'ra>) -> ParentS
@@ -105,7 +105,7 @@ index 6de5aa2bd..a03cf47d3 100644
          in_attr: false,
          owner: CRATE_NODE_ID,
 diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
-index 47ba9276b..9bb58b4a4 100644
+index ecc6b88ab..8d168e98d 100644
 --- a/compiler/rustc_resolve/src/macros.rs
 +++ b/compiler/rustc_resolve/src/macros.rs
 @@ -405,6 +405,7 @@ fn resolve_macro_invocation(

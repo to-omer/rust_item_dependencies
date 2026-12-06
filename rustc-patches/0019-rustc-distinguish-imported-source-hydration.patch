@@ -1,4 +1,4 @@
-From aed8356036521bce28d84debfc1420c9ba96e2f3 Mon Sep 17 00:00:00 2001
+From 1264ddc2e5b480c4ae4d5a43a7cad3ac9f11152b Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Sat, 22 Aug 2026 09:12:25 +0900
 Subject: [PATCH] rustc_span: distinguish imported source hydration
@@ -10,10 +10,10 @@ Subject: [PATCH] rustc_span: distinguish imported source hydration
  3 files changed, 99 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 3be4893fb..7e90253ca 100644
+index ca168b7a4..7aae98cea 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -23,7 +23,7 @@ index 3be4893fb..7e90253ca 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_span/src/source_map.rs b/compiler/rustc_span/src/source_map.rs
-index 80d1bae71..c8fbd9d2f 100644
+index f394765ab..598740631 100644
 --- a/compiler/rustc_span/src/source_map.rs
 +++ b/compiler/rustc_span/src/source_map.rs
 @@ -87,6 +87,14 @@ pub trait FileLoader {
@@ -41,7 +41,7 @@ index 80d1bae71..c8fbd9d2f 100644
      /// Read the contents of a potentially non-UTF-8 file into memory.
      /// We don't normalize binary files, so we can start in an Arc.
      fn read_binary_file(&self, path: &Path) -> io::Result<Arc<[u8]>>;
-@@ -1112,7 +1120,7 @@ pub fn ensure_source_file_source_present(&self, source_file: &SourceFile) -> boo
+@@ -1116,7 +1124,7 @@ pub fn ensure_source_file_source_present(&self, source_file: &SourceFile) -> boo
                  }
              };
  

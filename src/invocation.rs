@@ -48,7 +48,7 @@ impl CompilerInvocation {
         if matches.free.len() != 1
             || matches.free[0] == "-"
             || options.test
-            || options.crate_types != [rustc_session::config::CrateType::Executable]
+            || options.crate_types != [rustc_structures::CrateType::Executable]
             || !matches.opt_strs("print").is_empty()
         {
             return Err(invalid(

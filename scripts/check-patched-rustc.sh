@@ -74,6 +74,13 @@ if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
 fi
 rustc_driver=$1
 
+set -- "$compiler_metadata"/librustc_driver-*.rmeta
+if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+    echo "expected exactly one rustc_driver metadata file" >&2
+    exit 1
+fi
+rustc_driver_rmeta=$1
+
 temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/rust-item-dependencies-patch-abi.XXXXXX")
 trap 'rm -rf -- "$temporary_directory"' EXIT HUP INT TERM
 
@@ -86,6 +93,7 @@ compile_driver_fixture() {
                 --sysroot "$stage2_sysroot" \
                 --edition=2024 \
                 --extern "rustc_driver=$rustc_driver" \
+                --extern "rustc_driver=$rustc_driver_rmeta" \
                 -C prefer-dynamic \
                 -L "dependency=$compiler_metadata" \
                 -L "native=$compiler_library" \
@@ -97,6 +105,7 @@ compile_driver_fixture() {
                 --sysroot "$stage2_sysroot" \
                 --edition=2024 \
                 --extern "rustc_driver=$rustc_driver" \
+                --extern "rustc_driver=$rustc_driver_rmeta" \
                 -C prefer-dynamic \
                 -L "dependency=$compiler_metadata" \
                 -L "native=$compiler_library" \
