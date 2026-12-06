@@ -4,7 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 cmake ninja-build clang lld \
     g++-x86-64-linux-gnu g++-aarch64-linux-gnu \
     && rm -rf /var/lib/apt/lists/*
-RUN rustup toolchain install nightly-2026-08-20 --profile minimal --component rustc-dev --component rust-src --component llvm-tools
+RUN rustup toolchain install nightly-2026-09-30 --profile minimal --component rustc-dev --component rust-src --component llvm-tools
 
 WORKDIR /opt/rid
 COPY rust-toolchain.toml ./
@@ -34,6 +34,8 @@ COPY --from=application /opt/rid/target/container-application/ /
 COPY --chmod=755 docker/cargo-rid /usr/local/bin/cargo-rid
 ENV CARGO_HOME=/tmp/rid-cargo-home \
     CARGO_TARGET_DIR=/tmp/rid-target \
+    CARGO_UNSTABLE_CHECKSUM_FRESHNESS=true \
+    CARGO_BUILD_FINGERPRINT=content \
     RUSTC=/usr/local/bin/rustc
 WORKDIR /workspace
 RUN chown 1000:1000 /workspace

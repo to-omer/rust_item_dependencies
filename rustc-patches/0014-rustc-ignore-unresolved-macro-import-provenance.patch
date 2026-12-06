@@ -1,4 +1,4 @@
-From 349d50c4b52d835c55743f775d295d1eb6549a93 Mon Sep 17 00:00:00 2001
+From 3d6ff6cd067b5c6ad4fe174155efe946ea2e9a26 Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Fri, 14 Aug 2026 06:50:00 +0900
 Subject: [PATCH] rustc: ignore unresolved macro import provenance
@@ -8,10 +8,10 @@ Subject: [PATCH] rustc: ignore unresolved macro import provenance
  1 file changed, 7 insertions(+), 3 deletions(-)
 
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index a03cf47d3..9b108340e 100644
+index cb605ddfe..fef2e4a5d 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
-@@ -2387,6 +2387,11 @@ fn record_macro_import_use(
+@@ -2429,6 +2429,11 @@ fn record_macro_import_use(
              return;
          }
  
@@ -23,7 +23,7 @@ index a03cf47d3..9b108340e 100644
          let expansion = invocation.to_expn_id();
          if !self.macro_invocation_origins.contains_key(&expansion) {
              self.dcx()
-@@ -2396,11 +2401,10 @@ fn record_macro_import_use(
+@@ -2438,11 +2443,10 @@ fn record_macro_import_use(
          origin.resolved_import_uses.push(MacroResolvedImportUse {
              path_span,
              segment_span,

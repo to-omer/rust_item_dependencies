@@ -1,4 +1,4 @@
-From d1db03e975fcd5b03547bceb6b38704b03263b56 Mon Sep 17 00:00:00 2001
+From fd137d126dbe86074b392f7d30390cdd60ec8c6e Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Sun, 30 Aug 2026 16:25:19 +0900
 Subject: [PATCH] rustc: observe successful proc-macro library loads
@@ -11,10 +11,10 @@ Subject: [PATCH] rustc: observe successful proc-macro library loads
  4 files changed, 144 insertions(+), 13 deletions(-)
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 5bb156972..65422a695 100644
+index 4c6c66e5e..b47de0dd6 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -24,10 +24,10 @@ index 5bb156972..65422a695 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_metadata/src/creader.rs b/compiler/rustc_metadata/src/creader.rs
-index 8374c8da3..35720fa7c 100644
+index 53c9a72c6..81830d7a7 100644
 --- a/compiler/rustc_metadata/src/creader.rs
 +++ b/compiler/rustc_metadata/src/creader.rs
-@@ -754,9 +754,13 @@ fn register_crate<'tcx>(
+@@ -748,9 +748,13 @@ fn register_crate<'tcx>(
              private_dep,
          )?;
  
@@ -45,10 +45,10 @@ index 8374c8da3..35720fa7c 100644
          let crate_metadata = CrateMetadata::new(
              tcx,
 diff --git a/compiler/rustc_session/src/session.rs b/compiler/rustc_session/src/session.rs
-index 88dc0d3d4..bd17e6c1b 100644
+index 3211bebf7..deb35ae3d 100644
 --- a/compiler/rustc_session/src/session.rs
 +++ b/compiler/rustc_session/src/session.rs
-@@ -111,15 +111,29 @@ fn report(&self, resource_use: ExternalResourceUse) {
+@@ -112,15 +112,29 @@ fn report(&self, resource_use: ExternalResourceUse) {
      }
  }
  
@@ -81,7 +81,7 @@ index 88dc0d3d4..bd17e6c1b 100644
      }
  }
  
-@@ -526,6 +540,12 @@ pub fn is_proc_macro_load_allowed(&self, path: &Path) -> bool {
+@@ -671,6 +685,12 @@ pub fn is_proc_macro_load_allowed(&self, path: &Path) -> bool {
          self.proc_macro_load_guard.as_ref().is_none_or(|guard| guard.is_allowed(path))
      }
  

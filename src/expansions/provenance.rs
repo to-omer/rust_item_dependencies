@@ -2276,9 +2276,9 @@ impl SourceAncestryIndex {
             std::mem::swap(&mut left_index, &mut right_index);
         }
         let difference = self.depths[left_index] - self.depths[right_index];
-        for level in 0..self.jumps.len() {
+        for (level, jumps) in self.jumps.iter().enumerate() {
             if difference & (1 << level) != 0 {
-                left_index = self.jumps[level][left_index].0 as usize;
+                left_index = jumps[left_index].0 as usize;
             }
         }
         if left_index == right_index {

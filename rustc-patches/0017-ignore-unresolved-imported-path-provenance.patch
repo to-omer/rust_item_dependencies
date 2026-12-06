@@ -1,4 +1,4 @@
-From c6b9f4345a1f04f6db166ddf7ace35ab735e2efa Mon Sep 17 00:00:00 2001
+From 1e189a5461d4817c2b675e84477d81e3b6da057e Mon Sep 17 00:00:00 2001
 From: to-omer <48119218+to-omer@users.noreply.github.com>
 Date: Fri, 14 Aug 2026 12:01:40 +0900
 Subject: [PATCH] Ignore unresolved imported path provenance
@@ -12,10 +12,10 @@ Subject: [PATCH] Ignore unresolved imported path provenance
  create mode 100644 tests/ui/resolve/error-recovery-import-observer.stderr
 
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index 9b108340e..f044c1893 100644
+index fef2e4a5d..fed6e20a7 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
-@@ -2349,12 +2349,18 @@ fn record_import_use(
+@@ -2391,12 +2391,18 @@ fn record_import_use(
          if import_chain.is_empty() {
              return;
          }

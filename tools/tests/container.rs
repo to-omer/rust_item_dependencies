@@ -206,9 +206,9 @@ fn launcher_reduces_without_image_metadata_warnings() {
 
 #[test]
 #[ignore = "runs the distribution image using Docker"]
-fn image_reduces_stable_1_99_cargo_binaries() {
+fn image_reduces_binaries_using_recently_stabilized_rust() {
     let fixture = Fixture::new();
-    fixture.write("Cargo.toml", "[package]\nname='stable-199'\nversion='0.1.0'\nedition='2024'\nrust-version='1.99'\n[workspace]\n");
+    fixture.write("Cargo.toml", "[package]\nname='stable-inputs'\nversion='0.1.0'\nedition='2024'\nrust-version='1.100'\n[workspace]\n");
     for (source, required, stdout) in [
         (
             include_str!("../../tests/fixtures/retention/c_variadic.input.rs"),
@@ -219,6 +219,11 @@ fn image_reduces_stable_1_99_cargo_binaries() {
             include_str!("../../tests/fixtures/retention/stable_1_99_apis.input.rs"),
             "fn round_trip",
             b"ok:42\n".as_slice(),
+        ),
+        (
+            include_str!("../../tests/fixtures/retention/stable_1_100_apis.input.rs"),
+            "fn handle",
+            b"guard:42\n".as_slice(),
         ),
     ] {
         fixture.write("src/main.rs", source);
@@ -292,15 +297,21 @@ fn image_reduces_nested_macros_in_cargo_binaries() {
             include_str!("../../tests/fixtures/retention/macro_competing_rules.expected.rs"),
             "245\n",
         ),
+        (
+            include_str!("../../tests/fixtures/retention/macro_repeated_attributes.input.rs"),
+            include_str!("../../tests/fixtures/retention/macro_repeated_attributes.expected.rs"),
+            "42\n",
+        ),
     ] {
         fixture.write("src/main.rs", source);
-        success(fixture.run(["--offline", "--bin", "at"]));
+        success(fixture.run(["--offline", "--bin", "at", "--release"]));
         assert_eq!(fixture.read("src/main.rs"), expected);
         assert_eq!(
-            success(fixture.cargo(&["run", "--offline", "--quiet", "--bin", "at"])).stdout,
+            success(fixture.cargo(&["run", "--offline", "--quiet", "--bin", "at", "--release"]))
+                .stdout,
             stdout.as_bytes()
         );
-        success(fixture.run(["--offline", "--bin", "at"]));
+        success(fixture.run(["--offline", "--bin", "at", "--release"]));
         assert_eq!(fixture.read("src/main.rs"), expected);
     }
 }

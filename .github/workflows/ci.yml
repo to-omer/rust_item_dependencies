@@ -25,11 +25,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            timeout: 60
+            timeout: 65
           - os: macos-latest
-            timeout: 60
+            timeout: 65
           - os: windows-latest
-            timeout: 75
+            timeout: 85
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +37,7 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: >-
-          rustup toolchain install nightly-2026-08-20
+          rustup toolchain install nightly-2026-09-30
           --profile minimal
           --component clippy
           --component llvm-tools
@@ -138,10 +138,10 @@ jobs:
         include:
           - os: windows-2025
             arch: amd64
-            timeout: 50
+            timeout: 60
           - os: ubuntu-24.04-arm
             arch: arm64
-            timeout: 25
+            timeout: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,12 +182,12 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Install Rust
-        run: rustup toolchain install nightly-2026-08-20 --profile minimal
+        run: rustup toolchain install nightly-2026-09-30 --profile minimal
       - name: Test distribution image
         env:
           RUST_ITEM_DEPENDENCIES_TEST_IMAGE: rid-image:${{ matrix.arch }}
         run: >-
-          cargo +nightly-2026-08-20 test --locked --manifest-path tools/Cargo.toml
+          cargo +nightly-2026-09-30 test --locked --manifest-path tools/Cargo.toml
           --target-dir target/rid-tool-tests --test container
           -- --ignored --nocapture --test-threads=1
       - name: Test distribution image from Linux on WSL
@@ -200,11 +200,11 @@ jobs:
           curl --proto '=https' --tlsv1.2 --fail --show-error --silent --location \
             https://sh.rustup.rs --output /tmp/rid-rustup-init.sh
           sh /tmp/rid-rustup-init.sh -y --no-modify-path --profile minimal \
-            --default-toolchain nightly-2026-08-20
+            --default-toolchain nightly-2026-09-30
           export PATH="$HOME/.cargo/bin:$PATH"
           export DOCKER_HOST=unix:///var/run/docker.sock
           export RUST_ITEM_DEPENDENCIES_TEST_IMAGE=rid-image:amd64
-          cargo +nightly-2026-08-20 test --locked --manifest-path tools/Cargo.toml \
+          cargo +nightly-2026-09-30 test --locked --manifest-path tools/Cargo.toml \
             --target-dir target/rid-tool-tests --test container \
             -- --ignored --nocapture --test-threads=1
       - name: Log in to GitHub Container Registry
@@ -252,7 +252,7 @@ jobs:
     needs: [full, container]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 6
     permissions:
       contents: read
       packages: write

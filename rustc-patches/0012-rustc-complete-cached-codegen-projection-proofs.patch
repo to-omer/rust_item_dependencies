@@ -1,4 +1,4 @@
-From 87d6ab8fb7e0f117c8a72892bcde6e5c29d3e8af Mon Sep 17 00:00:00 2001
+From 44162d2de180f4cf073015e24e255f159c9cc592 Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Fri, 14 Aug 2026 06:40:00 +0900
 Subject: [PATCH] rustc: complete cached codegen projection proofs
@@ -45,10 +45,10 @@ index 0c3323741..59ecf0f63 100644
      }
  
 diff --git a/compiler/rustc_trait_selection/src/traits/project.rs b/compiler/rustc_trait_selection/src/traits/project.rs
-index 25250611d..1ebbc3d3f 100644
+index b02d31f0e..04b86439b 100644
 --- a/compiler/rustc_trait_selection/src/traits/project.rs
 +++ b/compiler/rustc_trait_selection/src/traits/project.rs
-@@ -332,30 +332,23 @@ pub(super) fn opt_normalize_projection_term<'a, 'b, 'tcx>(
+@@ -330,30 +330,23 @@ pub(super) fn opt_normalize_projection_term<'a, 'b, 'tcx>(
      // bounds. It might be the case that we want two distinct caches,
      // or else another kind of cache entry.
      let mut cache_entry = infcx.inner.borrow_mut().projection_cache().try_start(cache_key);

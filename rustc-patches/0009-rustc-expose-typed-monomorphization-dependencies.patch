@@ -1,4 +1,4 @@
-From bd10656c02a81a1bb9b8484c65f6aa85290d628a Mon Sep 17 00:00:00 2001
+From 1c89651e7b03b6f57e0f0a6685d3853848d552ab Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Tue, 11 Aug 2026 11:20:00 +0900
 Subject: [PATCH] rustc: expose typed monomorphization dependencies
@@ -21,10 +21,10 @@ Subject: [PATCH] rustc: expose typed monomorphization dependencies
  create mode 100644 tests/ui-fulldeps/typed-mono-successors.rs
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 0ed478d8c..a65d33347 100644
+index 45eff80f2..4081129e3 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -34,10 +34,10 @@ index 0ed478d8c..a65d33347 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_middle/src/arena.rs b/compiler/rustc_middle/src/arena.rs
-index c59f1a48e..ae89a27ee 100644
+index 496ee8b7b..0dde77dbc 100644
 --- a/compiler/rustc_middle/src/arena.rs
 +++ b/compiler/rustc_middle/src/arena.rs
-@@ -122,6 +122,7 @@
+@@ -124,6 +124,7 @@
      codegen_associated_item_proof: rustc_middle::traits::CodegenAssociatedItemProof<'tcx>,
      codegen_projection_proof: rustc_middle::traits::CodegenProjectionProof<'tcx>,
      codegen_selection_proof: rustc_middle::traits::CodegenSelectionProof<'tcx>,
@@ -46,7 +46,7 @@ index c59f1a48e..ae89a27ee 100644
      dep_kind_vtable: rustc_middle::dep_graph::DepKindVTable<'tcx>,
  
 diff --git a/compiler/rustc_middle/src/mir/mod.rs b/compiler/rustc_middle/src/mir/mod.rs
-index 9fa577ebd..e6437327e 100644
+index 19a6d2a31..9f6d70d0c 100644
 --- a/compiler/rustc_middle/src/mir/mod.rs
 +++ b/compiler/rustc_middle/src/mir/mod.rs
 @@ -186,13 +186,22 @@ pub fn initial(
@@ -74,7 +74,7 @@ index 9fa577ebd..e6437327e 100644
      Drop(Ty<'tcx>),
      /// Unsizing casts might require vtables, so we have to record them.
 diff --git a/compiler/rustc_middle/src/mono.rs b/compiler/rustc_middle/src/mono.rs
-index dc9a94f79..96dcb7328 100644
+index a54ca4faf..fbc8ce5a6 100644
 --- a/compiler/rustc_middle/src/mono.rs
 +++ b/compiler/rustc_middle/src/mono.rs
 @@ -22,7 +22,10 @@
@@ -219,10 +219,10 @@ index dc9a94f79..96dcb7328 100644
      // Non-ADTs can't have a Drop impl. This case is mostly hit by closures whose captures require
      // dropping.
 diff --git a/compiler/rustc_middle/src/queries.rs b/compiler/rustc_middle/src/queries.rs
-index 8f3af1867..0a807f54d 100644
+index 0af5a331b..1bf6d6902 100644
 --- a/compiler/rustc_middle/src/queries.rs
 +++ b/compiler/rustc_middle/src/queries.rs
-@@ -95,7 +95,8 @@
+@@ -98,7 +98,8 @@
      EvalToValTreeResult, GlobalId,
  };
  use crate::mono::{
@@ -230,9 +230,9 @@ index 8f3af1867..0a807f54d 100644
 +    CodegenUnit, CollectionMode, MonoItem, MonoItemPartitions, MonoSuccessors, MonoTraceRoot,
 +    NormalizationErrorInMono,
  };
- use crate::query::describe_as_module;
- use crate::query::plumbing::{define_callbacks, maybe_into_query_key};
-@@ -109,8 +110,9 @@
+ use crate::query::query_api::{define_query_api, maybe_into_query_key};
+ use crate::traits::query::{
+@@ -111,8 +112,9 @@
  use crate::traits::{
      CodegenAssociatedItemProof, CodegenAssociatedItemProofError, CodegenObligationError,
      CodegenProjectionProof, CodegenProjectionProofError, CodegenSelectionProof,
@@ -244,7 +244,7 @@ index 8f3af1867..0a807f54d 100644
  };
  use crate::ty::fast_reject::SimplifiedType;
  use crate::ty::layout::ValidityRequirement;
-@@ -1581,6 +1583,11 @@
+@@ -1612,6 +1614,11 @@ fn describe_as_module(def_id: impl Into<LocalDefId>, tcx: TyCtxt<'_>) -> String
          desc { "finding all vtable entries for trait `{}`", tcx.def_path_str(key.def_id) }
      }
  
@@ -256,7 +256,7 @@ index 8f3af1867..0a807f54d 100644
      query first_method_vtable_slot(key: ty::TraitRef<'tcx>) -> usize {
          desc { "finding the slot within the vtable of `{}` for the implementation of `{}`", key.self_ty(), key.print_only_trait_name() }
      }
-@@ -2799,6 +2806,10 @@
+@@ -2821,6 +2828,10 @@ fn describe_as_module(def_id: impl Into<LocalDefId>, tcx: TyCtxt<'_>) -> String
          cache_on_disk
      }
  
@@ -268,10 +268,10 @@ index 8f3af1867..0a807f54d 100644
          desc { "estimating codegen size of `{}`", key }
          cache_on_disk
 diff --git a/compiler/rustc_middle/src/query/erase.rs b/compiler/rustc_middle/src/query/erase.rs
-index b77079cff..2f7e3f319 100644
+index dd7f35210..a18bd80d6 100644
 --- a/compiler/rustc_middle/src/query/erase.rs
 +++ b/compiler/rustc_middle/src/query/erase.rs
-@@ -16,7 +16,7 @@
+@@ -17,7 +17,7 @@
  use rustc_span::def_id::ModId;
  use rustc_span::{ErrorGuaranteed, Spanned};
  
@@ -280,7 +280,7 @@ index b77079cff..2f7e3f319 100644
  use crate::ty::{self, Ty, TyCtxt};
  use crate::{mir, thir, traits};
  
-@@ -203,12 +203,17 @@ impl Erasable for $ty {
+@@ -210,12 +210,17 @@ impl Erasable for $ty {
          &'_ traits::CodegenAssociatedItemProof<'_>,
          traits::CodegenAssociatedItemProofError,
      >,
@@ -299,7 +299,7 @@ index b77079cff..2f7e3f319 100644
      Result<Option<ty::EarlyBinder<'_, ty::Const<'_>>>, ErrorGuaranteed>,
      Result<Option<ty::Instance<'_>>, ErrorGuaranteed>,
 diff --git a/compiler/rustc_middle/src/query/keys.rs b/compiler/rustc_middle/src/query/keys.rs
-index 8c4447a38..2e8e0ecc0 100644
+index 5612d612e..6c19f4200 100644
 --- a/compiler/rustc_middle/src/query/keys.rs
 +++ b/compiler/rustc_middle/src/query/keys.rs
 @@ -14,7 +14,7 @@
@@ -311,7 +311,7 @@ index 8c4447a38..2e8e0ecc0 100644
  use crate::query::{DefIdCache, DefaultCache, SingleCache, VecCache};
  use crate::ty::fast_reject::SimplifiedType;
  use crate::ty::layout::ValidityRequirement;
-@@ -412,6 +412,15 @@ fn default_span(&self, tcx: TyCtxt<'_>) -> Span {
+@@ -430,6 +430,15 @@ fn default_span(&self, tcx: TyCtxt<'_>) -> Span {
      }
  }
  
@@ -328,10 +328,10 @@ index 8c4447a38..2e8e0ecc0 100644
  ///
  /// Visited set is needed to avoid full iteration over
 diff --git a/compiler/rustc_middle/src/traits/mod.rs b/compiler/rustc_middle/src/traits/mod.rs
-index f9301356d..b62295ab2 100644
+index 030c1a3b4..4766ad67e 100644
 --- a/compiler/rustc_middle/src/traits/mod.rs
 +++ b/compiler/rustc_middle/src/traits/mod.rs
-@@ -1172,3 +1172,18 @@ pub enum CodegenAssociatedItemProofError {
+@@ -1176,3 +1176,18 @@ pub enum CodegenAssociatedItemProofError {
      UnsupportedSource,
      IncompleteObservation,
  }
@@ -351,10 +351,10 @@ index f9301356d..b62295ab2 100644
 +    IncompleteObservation,
 +}
 diff --git a/compiler/rustc_mir_transform/src/inline.rs b/compiler/rustc_mir_transform/src/inline.rs
-index 47df95a37..abf181763 100644
+index 3fd414579..81b71aa66 100644
 --- a/compiler/rustc_mir_transform/src/inline.rs
 +++ b/compiler/rustc_mir_transform/src/inline.rs
-@@ -1027,9 +1027,12 @@ fn dest_needs_borrow(place: Place<'_>) -> bool {
+@@ -1016,9 +1016,12 @@ fn inline_call<'tcx, I: Inliner<'tcx>>(
      // the actually used items. By doing this we can entirely avoid visiting the callee!
      // We need to reconstruct the `required_item` for the callee so that we can find and
      // remove it.
@@ -370,7 +370,7 @@ index 47df95a37..abf181763 100644
          caller_mentioned_items.remove(idx);
          caller_mentioned_items.extend(callee_body.mentioned_items());
 diff --git a/compiler/rustc_mir_transform/src/mentioned_items.rs b/compiler/rustc_mir_transform/src/mentioned_items.rs
-index 89146f5ce..9e1e08918 100644
+index e3cf9f246..a8dc6a77d 100644
 --- a/compiler/rustc_mir_transform/src/mentioned_items.rs
 +++ b/compiler/rustc_mir_transform/src/mentioned_items.rs
 @@ -1,5 +1,5 @@
@@ -379,8 +379,8 @@ index 89146f5ce..9e1e08918 100644
 +use rustc_middle::mir::{self, Location, MentionedFnReason, MentionedItem};
  use rustc_middle::ty::adjustment::PointerCoercion;
  use rustc_middle::ty::{self, TyCtxt};
- use rustc_session::Session;
-@@ -42,8 +42,13 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
+ use rustc_span::Spanned;
+@@ -41,8 +41,13 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
          match &terminator.kind {
              mir::TerminatorKind::Call { func, .. } | mir::TerminatorKind::TailCall { func, .. } => {
                  let callee_ty = func.ty(self.body, self.tcx);
@@ -396,7 +396,7 @@ index 89146f5ce..9e1e08918 100644
              }
              mir::TerminatorKind::Drop { place, .. } => {
                  let ty = place.ty(self.body, self.tcx).ty;
-@@ -54,7 +59,10 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
+@@ -53,7 +58,10 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
                      match *op {
                          mir::InlineAsmOperand::SymFn { ref value } => {
                              self.mentioned_items.push(Spanned {
@@ -408,7 +408,7 @@ index 89146f5ce..9e1e08918 100644
                                  span: span(),
                              });
                          }
-@@ -112,7 +120,13 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
+@@ -111,7 +119,13 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
                  _,
              ) => {
                  let fn_ty = operand.ty(self.body, self.tcx);
@@ -424,19 +424,19 @@ index 89146f5ce..9e1e08918 100644
              _ => {}
          }
 diff --git a/compiler/rustc_monomorphize/src/collector.rs b/compiler/rustc_monomorphize/src/collector.rs
-index 5d7820df6..6c08fb36c 100644
+index bfe3ba91b..96c7c8782 100644
 --- a/compiler/rustc_monomorphize/src/collector.rs
 +++ b/compiler/rustc_monomorphize/src/collector.rs
-@@ -209,7 +209,7 @@
- use std::ops::ControlFlow;
+@@ -210,7 +210,7 @@
  
- use rustc_data_structures::Limit;
+ use rustc_attr_ir::InlineAttr;
+ use rustc_attr_ir::lang_items::LangItem;
 -use rustc_data_structures::fx::FxIndexMap;
 +use rustc_data_structures::fx::{FxHashSet, FxIndexMap};
  use rustc_data_structures::sync::{Lock, par_for_each_in};
  use rustc_data_structures::unord::{UnordMap, UnordSet};
  use rustc_hir as hir;
-@@ -220,14 +220,18 @@
+@@ -219,14 +219,18 @@
  use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
  use rustc_middle::mir::interpret::{AllocId, ErrorHandled, GlobalAlloc, Scalar};
  use rustc_middle::mir::visit::Visitor as MirVisitor;
@@ -458,8 +458,8 @@ index 5d7820df6..6c08fb36c 100644
 +    TyCtxt, TypeFoldable, TypeVisitable, TypeVisitableExt, TypeVisitor, Unnormalized, VtblEntry,
  };
  use rustc_middle::util::Providers;
- use rustc_middle::{bug, span_bug};
-@@ -309,23 +313,297 @@ struct MonoItems<'tcx> {
+ use rustc_session::config::{DebugInfo, EntryFnType, Offload};
+@@ -308,23 +312,297 @@ struct MonoItems<'tcx> {
      // We want a set of MonoItem + Span where trying to re-insert a MonoItem with a different Span
      // is ignored. Map does that, but it looks odd.
      items: FxIndexMap<MonoItem<'tcx>, Span>,
@@ -758,7 +758,7 @@ index 5d7820df6..6c08fb36c 100644
      fn items(&self) -> impl Iterator<Item = MonoItem<'tcx>> {
          self.items.keys().cloned()
      }
-@@ -421,42 +699,10 @@ fn collect_items_rec<'tcx>(
+@@ -422,42 +700,10 @@ fn collect_items_rec<'tcx>(
      match starting_item.node {
          MonoItem::Static(def_id) => {
              recursion_depth_reset = None;
@@ -805,7 +805,7 @@ index 5d7820df6..6c08fb36c 100644
          }
          MonoItem::Fn(instance) => {
              // Sanity check whether this ended up being collected accidentally
-@@ -504,7 +750,7 @@ fn collect_items_rec<'tcx>(
+@@ -505,7 +751,7 @@ fn collect_items_rec<'tcx>(
                          hir::InlineAsmOperand::Const { anon_const } => {
                              match tcx.const_eval_poly(anon_const.def_id.to_def_id()) {
                                  Ok(val) => {
@@ -814,7 +814,7 @@ index 5d7820df6..6c08fb36c 100644
                                  }
                                  Err(ErrorHandled::TooGeneric(..)) => {
                                      span_bug!(*op_sp, "asm const cannot be resolved; too generic")
-@@ -516,7 +762,14 @@ fn collect_items_rec<'tcx>(
+@@ -517,7 +763,14 @@ fn collect_items_rec<'tcx>(
                          }
                          hir::InlineAsmOperand::SymFn { expr } => {
                              let fn_ty = tcx.typeck(item_id.owner_id).expr_ty(expr);
@@ -830,7 +830,7 @@ index 5d7820df6..6c08fb36c 100644
                          }
                          hir::InlineAsmOperand::SymStatic { path: _, def_id } => {
                              let instance = Instance::mono(tcx, def_id);
-@@ -690,10 +943,29 @@ struct MirUsedCollector<'a, 'tcx> {
+@@ -691,10 +944,29 @@ struct MirUsedCollector<'a, 'tcx> {
      used_items: &'a mut MonoItems<'tcx>,
      /// See the comment in `collect_items_of_instance` for the purpose of this set.
      /// Note that this contains *not-monomorphized* items!
@@ -861,7 +861,7 @@ index 5d7820df6..6c08fb36c 100644
  impl<'a, 'tcx> MirUsedCollector<'a, 'tcx> {
      fn monomorphize<T>(&self, value: T) -> T
      where
-@@ -747,7 +1019,7 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
+@@ -748,7 +1020,7 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
                  let source_ty = operand.ty(self.body, self.tcx);
                  // *Before* monomorphizing, record that we already handled this mention.
                  self.used_mentioned_items
@@ -870,7 +870,7 @@ index 5d7820df6..6c08fb36c 100644
                  let target_ty = self.monomorphize(target_ty);
                  let source_ty = self.monomorphize(source_ty);
                  let (source_ty, target_ty) =
-@@ -772,9 +1044,16 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
+@@ -773,9 +1045,16 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
              ) => {
                  let fn_ty = operand.ty(self.body, self.tcx);
                  // *Before* monomorphizing, record that we already handled this mention.
@@ -889,7 +889,7 @@ index 5d7820df6..6c08fb36c 100644
              }
              mir::Rvalue::Cast(
                  mir::CastKind::PointerCoercion(PointerCoercion::ClosureFnPointer(_), _),
-@@ -783,13 +1062,17 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
+@@ -784,13 +1063,17 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
              ) => {
                  let source_ty = operand.ty(self.body, self.tcx);
                  // *Before* monomorphizing, record that we already handled this mention.
@@ -909,7 +909,7 @@ index 5d7820df6..6c08fb36c 100644
                      }
                  } else {
                      bug!()
-@@ -800,7 +1083,11 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
+@@ -801,7 +1084,11 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
                  let instance = Instance::mono(self.tcx, def_id);
                  if self.tcx.should_codegen_locally(instance) {
                      trace!("collecting thread-local static {:?}", def_id);
@@ -922,7 +922,7 @@ index 5d7820df6..6c08fb36c 100644
                  }
              }
              _ => { /* not interesting */ }
-@@ -815,7 +1102,7 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
+@@ -816,7 +1103,7 @@ fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: Location) {
      fn visit_const_operand(&mut self, constant: &mir::ConstOperand<'tcx>, _location: Location) {
          // No `super_constant` as we don't care about `visit_ty`/`visit_ty_const`.
          let Some(val) = self.eval_constant(constant) else { return };
@@ -931,7 +931,7 @@ index 5d7820df6..6c08fb36c 100644
      }
  
      fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Location) {
-@@ -826,7 +1113,11 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
+@@ -827,7 +1114,11 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
          let push_mono_lang_item = |this: &mut Self, lang_item: LangItem| {
              let instance = Instance::mono(tcx, tcx.require_lang_item(lang_item, source));
              if tcx.should_codegen_locally(instance) {
@@ -944,7 +944,7 @@ index 5d7820df6..6c08fb36c 100644
              }
          };
  
-@@ -835,7 +1126,7 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
+@@ -836,7 +1127,7 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
              | mir::TerminatorKind::TailCall { ref func, ref args, .. } => {
                  let callee_ty = func.ty(self.body, tcx);
                  // *Before* monomorphizing, record that we already handled this mention.
@@ -953,7 +953,7 @@ index 5d7820df6..6c08fb36c 100644
                  let callee_ty = self.monomorphize(callee_ty);
  
                  // HACK(explicit_tail_calls): collect tail calls to `#[track_caller]` functions as indirect,
-@@ -864,6 +1155,7 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
+@@ -865,6 +1156,7 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
                      callee_ty,
                      !force_indirect_call,
                      source,
@@ -961,7 +961,7 @@ index 5d7820df6..6c08fb36c 100644
                      &mut self.used_items,
                  );
  
-@@ -873,13 +1165,20 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
+@@ -874,13 +1166,20 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
                  {
                      let kernel_ty = kernel.node.ty(self.body, self.tcx);
                      let kernel_ty = self.monomorphize(kernel_ty);
@@ -984,7 +984,7 @@ index 5d7820df6..6c08fb36c 100644
                  let ty = self.monomorphize(ty);
                  visit_drop_use(self.tcx, ty, true, source, self.used_items);
              }
-@@ -889,15 +1188,26 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
+@@ -890,15 +1189,26 @@ fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: Loc
                          mir::InlineAsmOperand::SymFn { ref value } => {
                              let fn_ty = value.const_.ty();
                              // *Before* monomorphizing, record that we already handled this mention.
@@ -1014,7 +1014,7 @@ index 5d7820df6..6c08fb36c 100644
                              }
                          }
                          _ => {}
-@@ -954,7 +1264,16 @@ fn visit_drop_use<'tcx>(
+@@ -955,7 +1265,16 @@ fn visit_drop_use<'tcx>(
      output: &mut MonoItems<'tcx>,
  ) {
      let instance = Instance::resolve_drop_glue(tcx, ty);
@@ -1032,7 +1032,7 @@ index 5d7820df6..6c08fb36c 100644
  }
  
  /// For every call of this function in the visitor, make sure there is a matching call in the
-@@ -964,10 +1283,22 @@ fn visit_fn_use<'tcx>(
+@@ -965,10 +1284,22 @@ fn visit_fn_use<'tcx>(
      ty: Ty<'tcx>,
      is_direct_call: bool,
      source: Span,
@@ -1055,7 +1055,7 @@ index 5d7820df6..6c08fb36c 100644
          let instance = if is_direct_call {
              ty::Instance::expect_resolve(
                  tcx,
-@@ -987,7 +1318,29 @@ fn visit_fn_use<'tcx>(
+@@ -988,7 +1319,29 @@ fn visit_fn_use<'tcx>(
                  _ => bug!("failed to resolve instance for {ty}"),
              }
          };
@@ -1086,7 +1086,7 @@ index 5d7820df6..6c08fb36c 100644
      }
  }
  
-@@ -996,6 +1349,9 @@ fn visit_instance_use<'tcx>(
+@@ -997,6 +1350,9 @@ fn visit_instance_use<'tcx>(
      instance: ty::Instance<'tcx>,
      is_direct_call: bool,
      source: Span,
@@ -1096,7 +1096,7 @@ index 5d7820df6..6c08fb36c 100644
      output: &mut MonoItems<'tcx>,
  ) {
      debug!("visit_item_use({:?}, is_direct_call={:?})", instance, is_direct_call);
-@@ -1011,7 +1367,12 @@ fn visit_instance_use<'tcx>(
+@@ -1012,7 +1368,12 @@ fn visit_instance_use<'tcx>(
              let def_id = tcx.require_lang_item(LangItem::PanicNounwind, source);
              let panic_instance = Instance::mono(tcx, def_id);
              if tcx.should_codegen_locally(panic_instance) {
@@ -1110,7 +1110,7 @@ index 5d7820df6..6c08fb36c 100644
              }
          } else if !intrinsic.must_be_overridden
              && (tcx.sess.opts.unstable_opts.force_intrinsic_fallback
-@@ -1028,7 +1389,12 @@ fn visit_instance_use<'tcx>(
+@@ -1029,7 +1390,12 @@ fn visit_instance_use<'tcx>(
              // the fallback body.
              let instance = ty::Instance::new_raw(instance.def_id(), instance.args);
              if tcx.should_codegen_locally(instance) {
@@ -1124,7 +1124,7 @@ index 5d7820df6..6c08fb36c 100644
              }
          }
      }
-@@ -1050,7 +1416,12 @@ fn visit_instance_use<'tcx>(
+@@ -1051,7 +1417,12 @@ fn visit_instance_use<'tcx>(
              // Note that we also optimize away the call to visit_instance_use in vtable construction
              // (see create_mono_items_for_vtable_methods).
              if !is_direct_call {
@@ -1138,16 +1138,16 @@ index 5d7820df6..6c08fb36c 100644
              }
          }
          ty::InstanceKind::Item(..)
-@@ -1065,7 +1436,7 @@ fn visit_instance_use<'tcx>(
-         | ty::InstanceKind::Shim(ty::ShimKind::FnPtr(..))
+@@ -1067,7 +1438,7 @@ fn visit_instance_use<'tcx>(
          | ty::InstanceKind::Shim(ty::ShimKind::Clone(..))
-         | ty::InstanceKind::Shim(ty::ShimKind::FnPtrAddr(..)) => {
+         | ty::InstanceKind::Shim(ty::ShimKind::FnPtrAsPtr(..))
+         | ty::InstanceKind::Shim(ty::ShimKind::FnPtrFromPtr(..)) => {
 -            output.push(create_fn_mono_item(tcx, instance, source));
 +            output.push_traced_from(from, create_fn_mono_item(tcx, instance, source), cause, site);
          }
      }
  }
-@@ -1245,31 +1616,113 @@ fn create_mono_items_for_vtable_methods<'tcx>(
+@@ -1247,31 +1618,113 @@ fn create_mono_items_for_vtable_methods<'tcx>(
      let ty::Dynamic(trait_ty, ..) = trait_ty.kind() else {
          bug!("create_mono_items_for_vtable_methods: {trait_ty:?} not a trait type");
      };
@@ -1275,7 +1275,7 @@ index 5d7820df6..6c08fb36c 100644
      }
  
      // Also add the destructor, if it's necessary.
-@@ -1277,44 +1730,129 @@ fn create_mono_items_for_vtable_methods<'tcx>(
+@@ -1279,44 +1732,129 @@ fn create_mono_items_for_vtable_methods<'tcx>(
      // This matches the check in vtable_allocation_provider in middle/ty/vtable.rs,
      // if we don't need drop we're not adding an actual pointer to the vtable.
      if impl_ty.needs_drop(tcx, ty::TypingEnv::fully_monomorphized()) {
@@ -1412,7 +1412,7 @@ index 5d7820df6..6c08fb36c 100644
          }
          GlobalAlloc::TypeId { .. } => {}
      }
-@@ -1323,11 +1861,75 @@ fn collect_alloc<'tcx>(tcx: TyCtxt<'tcx>, alloc_id: AllocId, output: &mut MonoIt
+@@ -1325,11 +1863,75 @@ fn collect_alloc<'tcx>(tcx: TyCtxt<'tcx>, alloc_id: AllocId, output: &mut MonoIt
  /// Scans the MIR in order to find function calls, closures, and drop-glue.
  ///
  /// Anything that's found is added to `output`. Furthermore the "mentioned items" of the MIR are returned.
@@ -1488,7 +1488,7 @@ index 5d7820df6..6c08fb36c 100644
  ) -> Result<(MonoItems<'tcx>, MonoItems<'tcx>), NormalizationErrorInMono> {
      // This item is getting monomorphized, do mono-time checks.
      let body = tcx.instance_mir(instance.def);
-@@ -1347,8 +1949,17 @@ fn collect_items_of_instance<'tcx>(
+@@ -1349,8 +1951,17 @@ fn collect_items_of_instance<'tcx>(
      // mentioned item. So instead we collect all pre-monomorphized `MentionedItem` that were already
      // added to `used_items` in a hash set, which can efficiently query in the
      // `body.mentioned_items` loop below without even having to monomorphize the item.
@@ -1508,7 +1508,7 @@ index 5d7820df6..6c08fb36c 100644
      let mut used_mentioned_items = Default::default();
      let mut collector = MirUsedCollector {
          tcx,
-@@ -1373,14 +1984,14 @@ fn collect_items_of_instance<'tcx>(
+@@ -1375,14 +1986,14 @@ fn collect_items_of_instance<'tcx>(
      // them errors.
      for const_op in body.required_consts() {
          if let Some(val) = collector.eval_constant(const_op) {
@@ -1525,7 +1525,7 @@ index 5d7820df6..6c08fb36c 100644
              let item_mono = collector.monomorphize(item.node);
              visit_mentioned_item(tcx, &item_mono, item.span, &mut mentioned_items);
          }
-@@ -1396,12 +2007,93 @@ fn items_of_instance<'tcx>(
+@@ -1398,12 +2009,93 @@ fn items_of_instance<'tcx>(
      (&'tcx [Spanned<MonoItem<'tcx>>], &'tcx [Spanned<MonoItem<'tcx>>]),
      NormalizationErrorInMono,
  > {
@@ -1623,7 +1623,7 @@ index 5d7820df6..6c08fb36c 100644
  }
  
  /// `item` must be already monomorphized.
-@@ -1413,9 +2105,20 @@ fn visit_mentioned_item<'tcx>(
+@@ -1415,9 +2107,20 @@ fn visit_mentioned_item<'tcx>(
      output: &mut MonoItems<'tcx>,
  ) {
      match *item {
@@ -1645,7 +1645,7 @@ index 5d7820df6..6c08fb36c 100644
                  let instance = Instance::expect_resolve(
                      tcx,
                      ty::TypingEnv::fully_monomorphized(),
-@@ -1423,11 +2126,38 @@ fn visit_mentioned_item<'tcx>(
+@@ -1425,11 +2128,38 @@ fn visit_mentioned_item<'tcx>(
                      args,
                      span,
                  );
@@ -1685,7 +1685,7 @@ index 5d7820df6..6c08fb36c 100644
              }
          }
          MentionedItem::Drop(ty) => {
-@@ -1448,7 +2178,11 @@ fn visit_mentioned_item<'tcx>(
+@@ -1450,7 +2180,11 @@ fn visit_mentioned_item<'tcx>(
                  let instance =
                      Instance::resolve_closure(tcx, def_id, args, ty::ClosureKind::FnOnce);
                  if tcx.should_codegen_locally(instance) {
@@ -1698,7 +1698,7 @@ index 5d7820df6..6c08fb36c 100644
                  }
              } else {
                  bug!()
-@@ -1461,14 +2195,17 @@ fn visit_mentioned_item<'tcx>(
+@@ -1463,14 +2197,17 @@ fn visit_mentioned_item<'tcx>(
  fn collect_const_value<'tcx>(
      tcx: TyCtxt<'tcx>,
      value: mir::ConstValue,
@@ -1718,7 +1718,7 @@ index 5d7820df6..6c08fb36c 100644
          _ => {}
      }
  }
-@@ -1674,7 +2411,7 @@ fn process_item(&mut self, id: hir::ItemId) {
+@@ -1676,7 +2413,7 @@ fn process_item(&mut self, id: hir::ItemId) {
                      let Ok(val) = self.tcx.const_eval_poly(def_id) else {
                          return;
                      };
@@ -1727,25 +1727,25 @@ index 5d7820df6..6c08fb36c 100644
                  }
              }
              DefKind::Impl { of_trait: true } => {
-@@ -1959,4 +2696,5 @@ pub(crate) fn collect_crate_mono_items<'tcx>(
+@@ -1961,4 +2698,5 @@ pub(crate) fn collect_crate_mono_items<'tcx>(
  pub(crate) fn provide(providers: &mut Providers) {
      providers.hooks.should_codegen_locally = should_codegen_locally;
      providers.queries.items_of_instance = items_of_instance;
 +    providers.queries.mono_successors = mono_successors;
  }
 diff --git a/compiler/rustc_trait_selection/src/traits/vtable.rs b/compiler/rustc_trait_selection/src/traits/vtable.rs
-index 77d7a39a6..6eaf027b9 100644
+index a2de3c296..85165458f 100644
 --- a/compiler/rustc_trait_selection/src/traits/vtable.rs
 +++ b/compiler/rustc_trait_selection/src/traits/vtable.rs
-@@ -5,6 +5,7 @@
+@@ -4,6 +4,7 @@
+ use rustc_hir::def_id::DefId;
  use rustc_infer::traits::util::PredicateSet;
- use rustc_middle::bug;
  use rustc_middle::query::Providers;
 +use rustc_middle::traits::{CodegenVtableMethodWitness, CodegenVtableMethodWitnessError};
  use rustc_middle::ty::{
      self, GenericArgs, GenericParamDefKind, Ty, TyCtxt, TypeVisitableExt, Unnormalized, Upcast,
      VtblEntry,
-@@ -235,6 +236,14 @@ fn vtable_entries<'tcx>(
+@@ -234,6 +235,14 @@ fn vtable_entries<'tcx>(
      tcx: TyCtxt<'tcx>,
      trait_ref: ty::TraitRef<'tcx>,
  ) -> &'tcx [VtblEntry<'tcx>] {
@@ -1760,7 +1760,7 @@ index 77d7a39a6..6eaf027b9 100644
      debug_assert!(!trait_ref.has_non_region_infer() && !trait_ref.has_non_region_param());
      tcx.debug_assert_fully_normalized(ty::TypingEnv::fully_monomorphized(), trait_ref);
  
-@@ -254,43 +263,58 @@ fn vtable_entries<'tcx>(
+@@ -253,43 +262,58 @@ fn vtable_entries<'tcx>(
                  let own_existential_entries =
                      tcx.own_existential_vtable_entries(existential_trait_ref.def_id);
  
@@ -1854,7 +1854,7 @@ index 77d7a39a6..6eaf027b9 100644
  
                  entries.extend(own_entries);
  
-@@ -305,7 +329,34 @@ fn vtable_entries<'tcx>(
+@@ -304,7 +328,34 @@ fn vtable_entries<'tcx>(
  
      let _ = prepare_vtable_segments(tcx, trait_ref, vtable_segment_callback);
  
@@ -1890,7 +1890,7 @@ index 77d7a39a6..6eaf027b9 100644
  }
  
  // Given a `dyn Subtrait: Supertrait` trait ref, find corresponding first slot
-@@ -441,6 +492,7 @@ pub(super) fn provide(providers: &mut Providers) {
+@@ -440,6 +491,7 @@ pub(super) fn provide(providers: &mut Providers) {
      *providers = Providers {
          own_existential_vtable_entries,
          vtable_entries,

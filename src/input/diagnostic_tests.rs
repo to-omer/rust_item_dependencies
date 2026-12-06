@@ -51,7 +51,7 @@ fn diagnostic_details_preserve_primary_errors_and_suggestion_boundaries() {
         let mut child_span = MultiSpan::from_span(span(2, 3));
         child_span.push_span_label(span(3, 4), "bound label");
         error.children.push(Subdiag {
-            level: Level::Note,
+            level: Sublevel::Note,
             messages: vec![("bound declared here".into(), Style::NoStyle)],
             span: child_span,
         });
@@ -104,7 +104,7 @@ fn diagnostic_details_preserve_primary_errors_and_suggestion_boundaries() {
         let mut second = DiagInner::new(Level::Error, "second error");
         second.span = MultiSpan::from_span(span(8, 9));
         emitter.emit_diagnostic(second);
-        emitter.emit_diagnostic(DiagInner::new(Level::Warning, "unrelated warning"));
+        emitter.emit_diagnostic(DiagInner::new(Level::Warning(None), "unrelated warning"));
 
         let diagnostics = diagnostics.lock().unwrap();
         assert_eq!(diagnostics.errors.len(), 2);

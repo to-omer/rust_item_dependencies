@@ -38,8 +38,10 @@ const COMPILER_CHECKOUT_REVISION_KEY: &str = "rust-item-dependencies.patched-rev
 const SNAPSHOT_PARENT_LOCK_FILE: &str = ".rust-item-dependencies-parent-lock";
 const RUSTC_PRIVATE_CRATES: &[&str] = &[
     "rustc_ast",
+    "rustc_attr_ir",
     "rustc_crate_store",
     "rustc_data_structures",
+    "rustc_driver",
     "rustc_errors",
     "rustc_expand",
     "rustc_feature",
@@ -51,6 +53,7 @@ const RUSTC_PRIVATE_CRATES: &[&str] = &[
     "rustc_serialize",
     "rustc_session",
     "rustc_span",
+    "rustc_structures",
     "rustc_target",
 ];
 

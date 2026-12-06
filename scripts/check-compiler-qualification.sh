@@ -76,12 +76,26 @@ if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
 fi
 rustc_driver=$1
 
+set -- "$compiler_metadata"/librustc_driver-*.rmeta
+if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+    echo "expected exactly one rustc_driver metadata file" >&2
+    exit 1
+fi
+rustc_driver_rmeta=$1
+
 set -- "$compiler_metadata"/librustc_ast-*.rmeta
 if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
     echo "expected exactly one rustc_ast metadata file" >&2
     exit 1
 fi
 rustc_ast=$1
+
+set -- "$compiler_metadata"/librustc_attr_ir-*.rmeta
+if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+    echo "expected exactly one rustc_attr_ir metadata file" >&2
+    exit 1
+fi
+rustc_attr_ir=$1
 
 set -- "$compiler_metadata"/librustc_interface-*.rmeta
 if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
@@ -174,6 +188,13 @@ if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
 fi
 rustc_span=$1
 
+set -- "$compiler_metadata"/librustc_structures-*.rmeta
+if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+    echo "expected exactly one rustc_structures metadata file" >&2
+    exit 1
+fi
+rustc_structures=$1
+
 set -- "$compiler_metadata"/librustc_target-*.rmeta
 if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
     echo "expected exactly one rustc_target metadata file" >&2
@@ -183,7 +204,9 @@ rustc_target=$1
 
 stage2_rustc=$(native_path "$stage2_rustc")
 rustc_driver=$(native_path "$rustc_driver")
+rustc_driver_rmeta=$(native_path "$rustc_driver_rmeta")
 rustc_ast=$(native_path "$rustc_ast")
+rustc_attr_ir=$(native_path "$rustc_attr_ir")
 rustc_interface=$(native_path "$rustc_interface")
 rustc_crate_store=$(native_path "$rustc_crate_store")
 rustc_data_structures=$(native_path "$rustc_data_structures")
@@ -197,6 +220,7 @@ rustc_parse=$(native_path "$rustc_parse")
 rustc_session=$(native_path "$rustc_session")
 rustc_serialize=$(native_path "$rustc_serialize")
 rustc_span=$(native_path "$rustc_span")
+rustc_structures=$(native_path "$rustc_structures")
 rustc_target=$(native_path "$rustc_target")
 compiler_metadata=$(native_path "$compiler_metadata")
 cargo_target_directory=$(native_path "$repository_root/target/rid/tests")
@@ -206,8 +230,10 @@ cargo_target_directory=$(native_path "$repository_root/target/rid/tests")
 # the qualification crate, without changing the compiler or copying sysroot files.
 unit_separator=$(printf '\037')
 encoded_rustflags="--extern${unit_separator}rustc_driver=$rustc_driver"
+encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_driver=$rustc_driver_rmeta"
 encoded_rustflags="${encoded_rustflags}${unit_separator}-C${unit_separator}prefer-dynamic"
 encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_ast=$rustc_ast"
+encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_attr_ir=$rustc_attr_ir"
 encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_crate_store=$rustc_crate_store"
 encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_data_structures=$rustc_data_structures"
 encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_errors=$rustc_errors"
@@ -221,6 +247,7 @@ encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator
 encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_session=$rustc_session"
 encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_serialize=$rustc_serialize"
 encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_span=$rustc_span"
+encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_structures=$rustc_structures"
 encoded_rustflags="${encoded_rustflags}${unit_separator}--extern${unit_separator}rustc_target=$rustc_target"
 encoded_rustflags="${encoded_rustflags}${unit_separator}-L${unit_separator}dependency=$compiler_metadata"
 

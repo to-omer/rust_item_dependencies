@@ -40,7 +40,8 @@ fn classifies_use_items_and_leaves_from_a_deep_containment_forest() {
     candidates.insert(candidate(1, 400, 450, false));
     candidates.insert(candidate(1, 410, 420, false));
 
-    let layout = classify_template_candidates(&candidates).unwrap();
+    let (layout, unsplittable) = classify_template_candidates(&candidates);
+    assert!(unsplittable.is_empty());
     let use_layout = layout
         .iter()
         .filter(|(_, kind, _)| matches!(kind, WrittenUnitKind::UseItem | WrittenUnitKind::UseLeaf))
@@ -83,25 +84,36 @@ fn classifies_use_items_and_leaves_from_a_deep_containment_forest() {
 
 #[cfg(rust_item_dependencies_patched)]
 #[test]
-fn rejects_equal_and_partially_overlapping_template_candidates() {
-    let equal = BTreeSet::from([candidate(1, 0, 10, false), candidate(1, 0, 10, true)]);
-    assert_eq!(
-        classify_template_candidates(&equal),
-        Err(SourceError::IncompleteDeclarativeMacroObservation)
-    );
-
-    let partial = BTreeSet::from([candidate(1, 0, 10, false), candidate(1, 5, 15, false)]);
-    assert_eq!(
-        classify_template_candidates(&partial),
-        Err(SourceError::IncompleteDeclarativeMacroObservation)
-    );
-
-    let siblings = BTreeSet::from([
+fn only_rules_with_ambiguous_template_ranges_stay_unsplit() {
+    let candidates = BTreeSet::from([
         candidate(1, 0, 10, false),
+        candidate(1, 0, 10, true),
         candidate(1, 10, 20, false),
+        candidate(2, 0, 10, false),
         candidate(2, 5, 15, false),
+        candidate(3, 0, 10, false),
+        candidate(3, 10, 20, false),
     ]);
-    assert_eq!(classify_template_candidates(&siblings).unwrap().len(), 3);
+    let (layout, unsplittable) = classify_template_candidates(&candidates);
+    assert_eq!(
+        unsplittable,
+        BTreeSet::from([SourceUnitId(1), SourceUnitId(2)])
+    );
+    assert_eq!(
+        layout,
+        vec![
+            (
+                candidate(3, 0, 10, false),
+                WrittenUnitKind::NestedItem,
+                None
+            ),
+            (
+                candidate(3, 10, 20, false),
+                WrittenUnitKind::NestedItem,
+                None
+            ),
+        ]
+    );
 }
 
 #[cfg(rust_item_dependencies_patched)]

@@ -23,8 +23,8 @@ Docker版では、専用コンパイラとLinux x86_64・arm64向けの標準ラ
 RustとDocker（Buildxを含む）を用意し、ランチャーをインストールします。リポジトリのチェックアウトは不要です。
 
 ```console
-rustup toolchain install nightly-2026-08-20 --profile minimal --component llvm-tools
-cargo +nightly-2026-08-20 install --git https://github.com/to-omer/rust_item_dependencies cargo-rid --locked
+rustup toolchain install nightly-2026-09-30 --profile minimal --component llvm-tools
+cargo +nightly-2026-09-30 install --git https://github.com/to-omer/rust_item_dependencies cargo-rid --locked
 ```
 
 対象のCargoプロジェクトで実行します。Linux・macOS・Windowsで同じコマンドを使います。

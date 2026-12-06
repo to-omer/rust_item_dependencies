@@ -1,4 +1,4 @@
-From 5724e717644cae57fd64c9f60131d039d5da3da4 Mon Sep 17 00:00:00 2001
+From 3628faa7bfa43ae567fe5d146fc0512e8b28dd42 Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Sat, 22 Aug 2026 23:25:00 +0900
 Subject: [PATCH] rustc: guard proc-macro dynamic library loading
@@ -21,10 +21,10 @@ Subject: [PATCH] rustc: guard proc-macro dynamic library loading
  create mode 100644 tests/ui-fulldeps/proc-macro-load-guard.rs
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 7e90253ca..47b65f701 100644
+index 7aae98cea..3c75a9a47 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -33,7 +33,7 @@ index 7e90253ca..47b65f701 100644
  
  /// Digest of the ordered patch queue used to build this compiler.
  ///
-@@ -131,7 +131,9 @@ pub(super) fn install() {}
+@@ -132,7 +132,9 @@ pub(super) fn install() {}
      env!("RUST_ITEM_DEPENDENCIES_PATCH_QUEUE_DIGEST");
  
  pub use rustc_interface::interface::Config as CompilerConfig;
@@ -44,7 +44,7 @@ index 7e90253ca..47b65f701 100644
  
  pub const DEFAULT_BUG_REPORT_URL: &str = "https://github.com/rust-lang/rust/issues/new\
      ?labels=C-bug%2C+I-ICE%2C+T-compiler&template=ice.md";
-@@ -234,6 +236,7 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+@@ -235,6 +237,7 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
          ice_file,
          file_loader: None,
          external_resource_guard: None,
@@ -53,21 +53,21 @@ index 7e90253ca..47b65f701 100644
          psess_created: None,
          track_state: None,
 diff --git a/compiler/rustc_interface/src/interface.rs b/compiler/rustc_interface/src/interface.rs
-index a9c759eea..d691c04e5 100644
+index 1d0c3418a..85623c8eb 100644
 --- a/compiler/rustc_interface/src/interface.rs
 +++ b/compiler/rustc_interface/src/interface.rs
-@@ -17,7 +17,9 @@
+@@ -18,7 +18,9 @@
  use rustc_query_impl::print_query_stack;
  use rustc_session::config::{self, Cfg, CheckCfg, ExpectedValues, Input, OutFileName};
  use rustc_session::parse::ParseSess;
--use rustc_session::{CompilerIO, EarlyDiagCtxt, ExternalResourceGuard, Session, lint};
+-use rustc_session::{CompilerIO, EarlyDiagCtxt, EarlySession, ExternalResourceGuard, Session};
 +use rustc_session::{
-+    CompilerIO, EarlyDiagCtxt, ExternalResourceGuard, ProcMacroLoadGuard, Session, lint,
++    CompilerIO, EarlyDiagCtxt, EarlySession, ExternalResourceGuard, ProcMacroLoadGuard, Session,
 +};
  use rustc_span::source_map::{FileLoader, RealFileLoader, SourceMapInputs};
  use rustc_span::{FileName, sym};
  use tracing::trace;
-@@ -330,6 +332,10 @@ pub struct Config {
+@@ -338,6 +340,10 @@ pub struct Config {
      /// is read and reports the attempted access to the driver.
      pub external_resource_guard: Option<ExternalResourceGuard>,
  
@@ -75,31 +75,31 @@ index a9c759eea..d691c04e5 100644
 +    /// mutates compiler state or loads them into the compiler process.
 +    pub proc_macro_load_guard: Option<ProcMacroLoadGuard>,
 +
-     pub lint_caps: FxHashMap<lint::LintId, lint::Level>,
+     pub lint_caps: FxHashMap<LintId, Level>,
  
      /// This is a callback from the driver that is called when [`ParseSess`] is created.
-@@ -414,6 +420,7 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
-             let temps_dir = config.opts.unstable_opts.temps_dir.as_deref().map(PathBuf::from);
+@@ -441,6 +447,7 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
+             let codegen_backend_init = codegen_backend.init(&early_sess);
  
              let external_resource_guard = config.external_resource_guard;
 +            let proc_macro_load_guard = config.proc_macro_load_guard;
              let mut sess = rustc_session::build_session(
-                 config.opts,
-                 CompilerIO {
-@@ -429,6 +436,7 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
+                 early_sess,
+                 codegen_backend_init,
+@@ -455,6 +462,7 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
                  config.using_internal_features,
              );
              sess.external_resource_guard = external_resource_guard;
 +            sess.proc_macro_load_guard = proc_macro_load_guard;
  
-             let codegen_backend = match config.make_codegen_backend {
-                 None => util::get_codegen_backend(
+             let target_config = codegen_backend.target_config(&sess);
+ 
 diff --git a/compiler/rustc_metadata/src/creader.rs b/compiler/rustc_metadata/src/creader.rs
-index 6543b5700..15ab4613d 100644
+index aea843ac0..612ebc9d8 100644
 --- a/compiler/rustc_metadata/src/creader.rs
 +++ b/compiler/rustc_metadata/src/creader.rs
-@@ -604,6 +604,27 @@ fn register_crate<'tcx>(
-         let host_hash = host_lib.as_ref().map(|lib| lib.metadata.get_root().hash());
+@@ -598,6 +598,27 @@ fn register_crate<'tcx>(
+         let host_hash = host_lib.as_ref().map(|lib| lib.metadata.get_crate_hash());
          let private_dep = self.is_private_dep(&tcx.sess.opts.externs, name, private_dep);
  
 +        // Authorize the proc-macro load before claiming a crate number. Extern-prelude lookup may
@@ -126,7 +126,7 @@ index 6543b5700..15ab4613d 100644
          // Claim this crate number and cache it
          let feed = self.intern_stable_crate_id(tcx, &crate_root)?;
          let cnum = feed.key();
-@@ -635,20 +656,9 @@ fn register_crate<'tcx>(
+@@ -629,20 +650,9 @@ fn register_crate<'tcx>(
              private_dep,
          )?;
  
@@ -151,7 +151,7 @@ index 6543b5700..15ab4613d 100644
          let crate_metadata = CrateMetadata::new(
              tcx,
 diff --git a/compiler/rustc_metadata/src/diagnostics.rs b/compiler/rustc_metadata/src/diagnostics.rs
-index 8fc2b27bd..50b9d2577 100644
+index 18796f513..7a656f5a3 100644
 --- a/compiler/rustc_metadata/src/diagnostics.rs
 +++ b/compiler/rustc_metadata/src/diagnostics.rs
 @@ -360,6 +360,14 @@ pub(crate) struct DlError {
@@ -170,10 +170,10 @@ index 8fc2b27bd..50b9d2577 100644
  #[diag("found possibly newer version of crate `{$crate_name}`{$add_info}", code = E0460)]
  #[note("perhaps that crate needs to be recompiled?")]
 diff --git a/compiler/rustc_metadata/src/locator.rs b/compiler/rustc_metadata/src/locator.rs
-index 5691b1c9e..da5307065 100644
+index 38da6561e..3f4022f8f 100644
 --- a/compiler/rustc_metadata/src/locator.rs
 +++ b/compiler/rustc_metadata/src/locator.rs
-@@ -1039,6 +1039,7 @@ pub(crate) enum CrateError {
+@@ -1049,6 +1049,7 @@ pub(crate) enum CrateError {
      StableCrateIdCollision(Symbol, Symbol),
      DlOpen(String, String),
      DlSym(String, String),
@@ -181,7 +181,7 @@ index 5691b1c9e..da5307065 100644
      LocatorCombined(Box<CombinedLocatorError>),
      NotFound(Symbol),
  }
-@@ -1115,6 +1116,9 @@ pub(crate) fn report(self, sess: &Session, span: Span, missing_core: bool) {
+@@ -1125,6 +1126,9 @@ pub(crate) fn report(self, sess: &Session, span: Span, missing_core: bool) {
              CrateError::DlOpen(path, err) | CrateError::DlSym(path, err) => {
                  dcx.emit_err(diagnostics::DlError { span, path, err });
              }
@@ -192,18 +192,19 @@ index 5691b1c9e..da5307065 100644
                  let crate_name = locator.crate_name;
                  let add_info = match &locator.dep_root {
 diff --git a/compiler/rustc_session/src/session.rs b/compiler/rustc_session/src/session.rs
-index ca9d45402..38f014d10 100644
+index bd3e70921..b040c5857 100644
 --- a/compiler/rustc_session/src/session.rs
 +++ b/compiler/rustc_session/src/session.rs
-@@ -1,6 +1,6 @@
+@@ -1,7 +1,7 @@
  use std::any::Any;
+ use std::ops::{Deref, DerefMut};
  use std::path::Component::Prefix;
 -use std::path::PathBuf;
 +use std::path::{Path, PathBuf};
  use std::str::FromStr;
  use std::sync::Arc;
  use std::sync::atomic::{AtomicBool, AtomicUsize};
-@@ -111,6 +111,18 @@ fn report(&self, resource_use: ExternalResourceUse) {
+@@ -112,6 +112,18 @@ fn report(&self, resource_use: ExternalResourceUse) {
      }
  }
  
@@ -222,7 +223,7 @@ index ca9d45402..38f014d10 100644
  pub trait DynLintStore: Any + DynSync + DynSend {
      /// Provides a way to access lint groups without depending on `rustc_lint`
      fn lint_groups_iter(&self) -> Box<dyn Iterator<Item = LintGroup> + '_>;
-@@ -430,6 +442,10 @@ pub struct Session {
+@@ -561,6 +573,10 @@ pub struct Session {
      /// state is read and reports the attempted access to the compiler driver.
      pub external_resource_guard: Option<ExternalResourceGuard>,
  
@@ -232,8 +233,8 @@ index ca9d45402..38f014d10 100644
 +
      target_filesearch: Arc<FileSearch>,
      host_filesearch: Arc<FileSearch>,
- 
-@@ -503,6 +519,10 @@ pub fn reject_external_resource(
+     wasm_proc_macro_filesearch: Option<Arc<FileSearch>>,
+@@ -648,6 +664,10 @@ pub fn reject_external_resource(
          ))
      }
  
@@ -244,14 +245,14 @@ index ca9d45402..38f014d10 100644
      pub fn miri_unleashed_feature(&self, span: Span, feature_gate: Option<Symbol>) {
          self.miri_unleashed_features.lock().push((span, feature_gate));
      }
-@@ -1433,6 +1453,7 @@ pub fn build_session(
+@@ -1558,6 +1578,7 @@ pub fn build_session(
          env_depinfo: Default::default(),
          file_depinfo: Default::default(),
          external_resource_guard: None,
 +        proc_macro_load_guard: None,
          target_filesearch,
          host_filesearch,
-         replaced_intrinsics: FxHashSet::default(), // filled by `run_compiler`
+         wasm_proc_macro_filesearch,
 diff --git a/src/doc/rustc-dev-guide/examples/rustc-interface-example.rs b/src/doc/rustc-dev-guide/examples/rustc-interface-example.rs
 index 03aec7a80..d2c7a6ea9 100644
 --- a/src/doc/rustc-dev-guide/examples/rustc-interface-example.rs
@@ -277,10 +278,10 @@ index 93fe66ec2..81937b443 100644
          psess_created: Some(Box::new(|parse_sess| {
              parse_sess.dcx().set_emitter(Box::new(DebugEmitter {
 diff --git a/src/librustdoc/core.rs b/src/librustdoc/core.rs
-index 80f728733..a67007e1f 100644
+index 6ce47b645..3ddc8b0ed 100644
 --- a/src/librustdoc/core.rs
 +++ b/src/librustdoc/core.rs
-@@ -310,6 +310,7 @@ pub(crate) fn create_config(
+@@ -312,6 +312,7 @@ pub(crate) fn create_config(
          },
          file_loader: None,
          external_resource_guard: None,
@@ -289,10 +290,10 @@ index 80f728733..a67007e1f 100644
          psess_created: None,
          track_state: None,
 diff --git a/src/librustdoc/doctest.rs b/src/librustdoc/doctest.rs
-index d75b5a8b9..bf7f6cca5 100644
+index db6d1133e..07fc2bb0c 100644
 --- a/src/librustdoc/doctest.rs
 +++ b/src/librustdoc/doctest.rs
-@@ -190,6 +190,7 @@ pub(crate) fn run(dcx: DiagCtxtHandle<'_>, input: Input, options: RustdocOptions
+@@ -192,6 +192,7 @@ pub(crate) fn run(dcx: DiagCtxtHandle<'_>, input: Input, options: RustdocOptions
          output_dir: None,
          file_loader: None,
          external_resource_guard: None,

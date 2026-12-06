@@ -1,21 +1,22 @@
-From 905e3d8f4a2a519ca1b565c9d9723c22ae81b548 Mon Sep 17 00:00:00 2001
+From 09002023d08e6ca07edfdbb01ecc43263e59fb8f Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Tue, 11 Aug 2026 05:25:28 +0900
 Subject: [PATCH] rustc: preserve macro invocation origins
 
 ---
- compiler/rustc_driver_impl/src/lib.rs |  2 +-
- compiler/rustc_expand/src/expand.rs   | 81 +++++++++++++++++++++++++--
- compiler/rustc_middle/src/ty/mod.rs   | 52 +++++++++++++++++
- compiler/rustc_resolve/src/lib.rs     | 10 +++-
- compiler/rustc_resolve/src/macros.rs  | 60 +++++++++++++++++++-
- 5 files changed, 195 insertions(+), 10 deletions(-)
+ compiler/rustc_driver_impl/src/lib.rs       |  2 +-
+ compiler/rustc_expand/src/expand.rs         | 81 +++++++++++++++++++--
+ compiler/rustc_middle/src/middle/resolve.rs |  4 +-
+ compiler/rustc_middle/src/ty/mod.rs         | 50 +++++++++++++
+ compiler/rustc_resolve/src/lib.rs           |  7 +-
+ compiler/rustc_resolve/src/macros.rs        | 60 ++++++++++++++-
+ 6 files changed, 194 insertions(+), 10 deletions(-)
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 52c5ed7c6..78a83b92a 100644
+index 5c0421cc7..781739fb3 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -25,7 +26,7 @@ index 52c5ed7c6..78a83b92a 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_expand/src/expand.rs b/compiler/rustc_expand/src/expand.rs
-index fa7a2dce7..e0d1d7b95 100644
+index 5a2442fbc..412d6b96e 100644
 --- a/compiler/rustc_expand/src/expand.rs
 +++ b/compiler/rustc_expand/src/expand.rs
 @@ -371,12 +371,16 @@ pub struct Invocation {
@@ -106,7 +107,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          unreachable!()
      }
-@@ -1304,6 +1330,9 @@ fn walk_flat_map(self, collector: &mut InvocationCollector<'_, '_>) -> Self::Out
+@@ -1335,6 +1361,9 @@ fn walk_flat_map(self, collector: &mut InvocationCollector<'_, '_>) -> Self::Out
      fn is_mac_call(&self) -> bool {
          matches!(self.kind, ItemKind::MacCall(..))
      }
@@ -116,7 +117,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          match self.kind {
              ItemKind::MacCall(mac) => (mac, self.attrs, AddSemicolon::No),
-@@ -1458,6 +1487,9 @@ fn walk_flat_map(self, collector: &mut InvocationCollector<'_, '_>) -> Self::Out
+@@ -1495,6 +1524,9 @@ fn walk_flat_map(self, collector: &mut InvocationCollector<'_, '_>) -> Self::Out
      fn is_mac_call(&self) -> bool {
          matches!(self.wrapped.kind, AssocItemKind::MacCall(..))
      }
@@ -126,7 +127,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          let item = self.wrapped;
          match item.kind {
-@@ -1502,6 +1534,9 @@ fn walk_flat_map(self, collector: &mut InvocationCollector<'_, '_>) -> Self::Out
+@@ -1539,6 +1571,9 @@ fn walk_flat_map(self, collector: &mut InvocationCollector<'_, '_>) -> Self::Out
      fn is_mac_call(&self) -> bool {
          matches!(self.wrapped.kind, AssocItemKind::MacCall(..))
      }
@@ -136,7 +137,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          let item = self.wrapped;
          match item.kind {
-@@ -1546,6 +1581,9 @@ fn walk_flat_map(self, collector: &mut InvocationCollector<'_, '_>) -> Self::Out
+@@ -1583,6 +1618,9 @@ fn walk_flat_map(self, collector: &mut InvocationCollector<'_, '_>) -> Self::Out
      fn is_mac_call(&self) -> bool {
          matches!(self.wrapped.kind, AssocItemKind::MacCall(..))
      }
@@ -146,7 +147,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          let item = self.wrapped;
          match item.kind {
-@@ -1587,6 +1625,9 @@ fn walk_flat_map(self, collector: &mut InvocationCollector<'_, '_>) -> Self::Out
+@@ -1624,6 +1662,9 @@ fn walk_flat_map(self, collector: &mut InvocationCollector<'_, '_>) -> Self::Out
      fn is_mac_call(&self) -> bool {
          matches!(self.kind, ForeignItemKind::MacCall(..))
      }
@@ -156,7 +157,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          match self.kind {
              ForeignItemKind::MacCall(mac) => (mac, self.attrs, AddSemicolon::No),
-@@ -1767,6 +1808,9 @@ fn is_mac_call(&self) -> bool {
+@@ -1792,6 +1833,9 @@ fn is_mac_call(&self) -> bool {
              StmtKind::Let(..) | StmtKind::Empty => false,
          }
      }
@@ -166,7 +167,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          // We pull macro invocations (both attributes and fn-like macro calls) out of their
          // `StmtKind`s and treat them as statement macro invocations, not as items or expressions.
-@@ -1877,6 +1921,9 @@ fn walk(&mut self, collector: &mut InvocationCollector<'_, '_>) {
+@@ -1902,6 +1946,9 @@ fn walk(&mut self, collector: &mut InvocationCollector<'_, '_>) {
      fn is_mac_call(&self) -> bool {
          matches!(self.kind, ast::TyKind::MacCall(..))
      }
@@ -176,7 +177,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          match self.kind {
              TyKind::MacCall(mac) => (mac, AttrVec::new(), AddSemicolon::No),
-@@ -1904,6 +1951,9 @@ fn walk(&mut self, collector: &mut InvocationCollector<'_, '_>) {
+@@ -1929,6 +1976,9 @@ fn walk(&mut self, collector: &mut InvocationCollector<'_, '_>) {
      fn is_mac_call(&self) -> bool {
          matches!(self.kind, PatKind::MacCall(..))
      }
@@ -186,7 +187,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          match self.kind {
              PatKind::MacCall(mac) => (mac, AttrVec::new(), AddSemicolon::No),
-@@ -1933,6 +1983,9 @@ fn walk(&mut self, collector: &mut InvocationCollector<'_, '_>) {
+@@ -1958,6 +2008,9 @@ fn walk(&mut self, collector: &mut InvocationCollector<'_, '_>) {
      fn is_mac_call(&self) -> bool {
          matches!(self.kind, ExprKind::MacCall(..))
      }
@@ -196,7 +197,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          match self.kind {
              ExprKind::MacCall(mac) => (mac, self.attrs, AddSemicolon::No),
-@@ -1961,6 +2014,9 @@ fn walk_flat_map(mut self, collector: &mut InvocationCollector<'_, '_>) -> Self:
+@@ -1986,6 +2039,9 @@ fn walk_flat_map(mut self, collector: &mut InvocationCollector<'_, '_>) -> Self:
      fn is_mac_call(&self) -> bool {
          matches!(self.wrapped.kind, ast::ExprKind::MacCall(..))
      }
@@ -206,7 +207,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          let node = self.wrapped;
          match node.kind {
-@@ -1998,6 +2054,9 @@ fn walk(&mut self, collector: &mut InvocationCollector<'_, '_>) {
+@@ -2023,6 +2079,9 @@ fn walk(&mut self, collector: &mut InvocationCollector<'_, '_>) {
      fn is_mac_call(&self) -> bool {
          matches!(self.wrapped.kind, ast::ExprKind::MacCall(..))
      }
@@ -216,7 +217,7 @@ index fa7a2dce7..e0d1d7b95 100644
      fn take_mac_call(self) -> (Box<ast::MacCall>, ast::AttrVec, AddSemicolon) {
          let node = self.wrapped;
          match node.kind {
-@@ -2126,17 +2185,23 @@ fn collect(&mut self, fragment_kind: AstFragmentKind, kind: InvocationKind) -> A
+@@ -2151,17 +2210,23 @@ fn collect(&mut self, fragment_kind: AstFragmentKind, kind: InvocationKind) -> A
                      depth: self.cx.current_expansion.depth + 1,
                      ..self.cx.current_expansion.clone()
                  },
@@ -242,7 +243,7 @@ index fa7a2dce7..e0d1d7b95 100644
      }
  
      fn collect_attr(
-@@ -2360,9 +2425,11 @@ fn flat_map_node<Node: InvocationCollectorNode<OutputTy: Default>>(
+@@ -2383,9 +2448,11 @@ fn flat_map_node<Node: InvocationCollectorNode<OutputTy: Default>>(
                      }
                  },
                  None if node.is_mac_call() => {
@@ -255,7 +256,7 @@ index fa7a2dce7..e0d1d7b95 100644
                      Node::post_flat_map_node_collect_bang(&mut res, add_semicolon);
                      res
                  }
-@@ -2450,11 +2517,13 @@ fn visit_node<Node: InvocationCollectorNode<OutputTy: Into<Node>> + DummyAstNode
+@@ -2473,11 +2540,13 @@ fn visit_node<Node: InvocationCollectorNode<OutputTy: Into<Node>> + DummyAstNode
                      }
                  },
                  None if node.is_mac_call() => {
@@ -270,11 +271,20 @@ index fa7a2dce7..e0d1d7b95 100644
                  }
                  None if node.delegation().is_some() => unreachable!(),
                  None => {
-diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
-index 41456ea67..b393a84c6 100644
---- a/compiler/rustc_middle/src/ty/mod.rs
-+++ b/compiler/rustc_middle/src/ty/mod.rs
-@@ -189,6 +189,8 @@ pub struct ResolverGlobalCtxt {
+diff --git a/compiler/rustc_middle/src/middle/resolve.rs b/compiler/rustc_middle/src/middle/resolve.rs
+index 33c254493..3aaa7eabc 100644
+--- a/compiler/rustc_middle/src/middle/resolve.rs
++++ b/compiler/rustc_middle/src/middle/resolve.rs
+@@ -17,7 +17,7 @@
+ use smallvec::SmallVec;
+ 
+ use crate::middle::privacy::EffectiveVisibilities;
+-use crate::ty::Visibility;
++use crate::ty::{MacroInvocationOrigin, Visibility};
+ 
+ /// The result of resolving a path before lowering to HIR,
+ /// with "module" segments resolved and associated item
+@@ -177,6 +177,8 @@ pub struct ResolverGlobalCtxt {
      /// These records preserve the source owner and use site before resolver
      /// output is lowered into body-wide used-import sets.
      pub resolved_import_uses: Vec<ResolvedImportUse>,
@@ -283,9 +293,13 @@ index 41456ea67..b393a84c6 100644
      pub module_children: LocalDefIdMap<Vec<ModChild>>,
      pub ambig_module_children: LocalDefIdMap<Vec<AmbigModChild>>,
      pub glob_map: FxIndexMap<LocalDefId, FxIndexSet<Symbol>>,
-@@ -220,6 +222,56 @@ pub struct ResolvedImportUse {
-     pub import_chain: Vec<Reexport>,
- }
+diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
+index 1f2ffb17c..a306dae85 100644
+--- a/compiler/rustc_middle/src/ty/mod.rs
++++ b/compiler/rustc_middle/src/ty/mod.rs
+@@ -165,6 +165,56 @@
+ 
+ // Data types
  
 +#[derive(Clone, Copy, Debug, Eq, PartialEq, StableHash)]
 +pub enum MacroInvocationFragmentKind {
@@ -337,26 +351,23 @@ index 41456ea67..b393a84c6 100644
 +    pub implementation_kind: MacroImplementationKind,
 +}
 +
- #[derive(Debug)]
- pub struct PerOwnerResolverData<'tcx> {
-     pub node_id_to_def_id: NodeMap<LocalDefId> = Default::default(),
+ #[derive(Copy, Clone, Debug, TyEncodable, TyDecodable, StableHash)]
+ pub struct ImplTraitHeader<'tcx> {
+     pub trait_ref: ty::EarlyBinder<'tcx, ty::TraitRef<'tcx>>,
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index e5cfcfc07..8a915528a 100644
+index 581ae2504..35a0dc6e4 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
-@@ -65,8 +65,9 @@
- use rustc_middle::middle::privacy::EffectiveVisibilities;
- use rustc_middle::query::Providers;
- use rustc_middle::ty::{
--    self, DelegationInfo, MainDefinition, PerOwnerResolverData, RegisteredTools, ResolvedImportUse,
--    ResolverAstLowering, ResolverGlobalCtxt, TyCtxt, TyCtxtFeed, Visibility,
-+    self, DelegationInfo, MacroInvocationOrigin, MainDefinition, PerOwnerResolverData,
-+    RegisteredTools, ResolvedImportUse, ResolverAstLowering, ResolverGlobalCtxt, TyCtxt,
-+    TyCtxtFeed, Visibility,
+@@ -67,7 +67,7 @@
+     ResolvedImportUse,
  };
- use rustc_middle::{bug, span_bug};
- use rustc_session::config::CrateType;
-@@ -1369,6 +1370,9 @@ pub struct Resolver<'ra, 'tcx> {
+ use rustc_middle::query::Providers;
+-use rustc_middle::ty::{self, RegisteredTools, TyCtxt, TyCtxtFeed, Visibility};
++use rustc_middle::ty::{self, MacroInvocationOrigin, RegisteredTools, TyCtxt, TyCtxtFeed, Visibility};
+ use rustc_span::def_id::{LocalModId, ModId};
+ use rustc_span::hygiene::{ExpnId, LocalExpnId, MacroKind, SyntaxContext, Transparency};
+ use rustc_span::{DUMMY_SP, Ident, Span, Symbol, bug, kw, span_bug, sym};
+@@ -1389,6 +1389,9 @@ pub struct Resolver<'ra, 'tcx> {
      /// Finalized import/re-export provenance for semantic, non-macro paths.
      resolved_import_uses: Vec<ResolvedImportUse> = Vec::new(),
  
@@ -366,7 +377,7 @@ index e5cfcfc07..8a915528a 100644
      /// `CrateNum` resolutions of `extern crate` items.
      extern_crate_map: UnordMap<LocalDefId, CrateNum> = Default::default(),
      module_children: LocalDefIdMap<Vec<ModChild>> = Default::default(),
-@@ -1945,6 +1949,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
+@@ -1979,6 +1982,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
          let extern_crate_map = self.extern_crate_map;
          let maybe_unused_trait_imports = self.maybe_unused_trait_imports;
          let resolved_import_uses = self.resolved_import_uses;
@@ -374,7 +385,7 @@ index e5cfcfc07..8a915528a 100644
          let glob_map = self.glob_map;
          let main_def = self.main_def;
          let confused_type_with_std_module = self.confused_type_with_std_module;
-@@ -1975,6 +1980,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
+@@ -2010,6 +2014,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
              glob_map,
              maybe_unused_trait_imports,
              resolved_import_uses,
@@ -383,12 +394,12 @@ index e5cfcfc07..8a915528a 100644
              trait_impls: self.trait_impls,
              proc_macros,
 diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
-index 9747ebd4a..78ac50960 100644
+index 29a82f809..253416030 100644
 --- a/compiler/rustc_resolve/src/macros.rs
 +++ b/compiler/rustc_resolve/src/macros.rs
-@@ -21,7 +21,10 @@
- use rustc_hir::def_id::{CrateNum, DefId, LocalDefId};
- use rustc_hir::{Attribute, StabilityLevel};
+@@ -24,7 +24,10 @@
+     LEGACY_DERIVE_HELPERS, OUT_OF_SCOPE_MACRO_CALLS, UNUSED_MACRO_RULES, UNUSED_MACROS,
+ };
  use rustc_middle::middle::stability;
 -use rustc_middle::ty::{RegisteredTools, TyCtxt};
 +use rustc_middle::ty::{
@@ -397,7 +408,7 @@ index 9747ebd4a..78ac50960 100644
 +};
  use rustc_session::Session;
  use rustc_session::diagnostics::feature_err;
- use rustc_session::lint::builtin::{
+ use rustc_span::def_id::ModId;
 @@ -120,6 +123,48 @@ fn fast_print_path(path: &ast::Path) -> Symbol {
      }
  }

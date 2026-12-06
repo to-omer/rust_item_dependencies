@@ -598,7 +598,7 @@ fn collect_semantic_member_requirements(
             .instantiate_identity()
             .skip_norm_wip()
             .visit_with(&mut aliases),
-        DefKind::AssocConst { .. } => tcx
+        DefKind::AssocConst => tcx
             .type_of(member)
             .instantiate_identity()
             .skip_norm_wip()
@@ -699,9 +699,6 @@ fn collect_impl_constraints(
             return (associated_items.len() == 0)
                 .then_some(())
                 .ok_or(RetentionError::IncompleteMemberConstraints);
-        }
-        ty::ImplPolarity::Reservation => {
-            return Err(RetentionError::IncompleteMemberConstraints);
         }
         ty::ImplPolarity::Positive => {}
     }

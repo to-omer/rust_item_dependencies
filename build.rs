@@ -82,7 +82,12 @@ fn validate_patched_compiler(rustc: &OsString, sysroot: &Path, host: &str) -> Pa
     } else {
         sysroot.join("lib")
     };
-    let rustc_driver = unique_rustc_driver(&compiler_metadata);
+    let rustc_driver = unique_rustc_driver(
+        &compiler_metadata,
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX,
+    );
+    let rustc_driver_rmeta = unique_rustc_driver(&compiler_metadata, "lib", ".rmeta");
     let output = PathBuf::from(
         std::env::var_os("OUT_DIR").expect("Cargo must set OUT_DIR for the build script"),
     )
@@ -95,6 +100,8 @@ fn validate_patched_compiler(rustc: &OsString, sysroot: &Path, host: &str) -> Pa
         .arg("--edition=2024")
         .arg("--extern")
         .arg(format!("rustc_driver={}", rustc_driver.display()))
+        .arg("--extern")
+        .arg(format!("rustc_driver={}", rustc_driver_rmeta.display()))
         .arg("-C")
         .arg("prefer-dynamic")
         .arg("-L")
@@ -138,8 +145,8 @@ fn validate_patched_compiler(rustc: &OsString, sysroot: &Path, host: &str) -> Pa
     compiler_metadata
 }
 
-fn unique_rustc_driver(directory: &Path) -> PathBuf {
-    let prefix = format!("{}rustc_driver-", std::env::consts::DLL_PREFIX);
+fn unique_rustc_driver(directory: &Path, prefix: &str, suffix: &str) -> PathBuf {
+    let prefix = format!("{prefix}rustc_driver-");
     let mut candidates = std::fs::read_dir(directory)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", directory.display()))
         .map(|entry| {
@@ -150,16 +157,14 @@ fn unique_rustc_driver(directory: &Path) -> PathBuf {
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.starts_with(&prefix) && name.ends_with(std::env::consts::DLL_SUFFIX)
-                })
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(suffix))
         })
         .collect::<Vec<_>>();
     candidates.sort();
     assert_eq!(
         candidates.len(),
         1,
-        "expected exactly one rustc_driver in {}",
+        "expected exactly one rustc_driver {suffix} file in {}",
         directory.display()
     );
     candidates.pop().unwrap()

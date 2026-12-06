@@ -28,7 +28,7 @@ use rustc_hir::HirId;
 use rustc_hir::def::DefKind;
 use rustc_interface::interface::{Compiler, Config};
 #[cfg(rust_item_dependencies_patched)]
-use rustc_middle::metadata::Reexport;
+use rustc_middle::middle::resolve::Reexport;
 #[cfg(rust_item_dependencies_patched)]
 use rustc_middle::mir;
 #[cfg(rust_item_dependencies_patched)]
@@ -43,6 +43,8 @@ use rustc_middle::mono::{
 use rustc_middle::traits::{CodegenSelectionProof, CodegenSpecializationNode, ImplSource};
 #[cfg(rust_item_dependencies_patched)]
 use rustc_middle::ty::adjustment::PointerCoercion;
+#[cfg(rust_item_dependencies_patched)]
+use rustc_middle::ty::consts::ConstExt;
 #[cfg(rust_item_dependencies_patched)]
 use rustc_middle::ty::{self, TypeVisitableExt, Unnormalized};
 use rustc_middle::ty::{Instance, TyCtxt};
@@ -1049,7 +1051,7 @@ impl<'tcx> MonoQualificationCollector<'tcx> {
         if request.typing_env != ty::TypingEnv::fully_monomorphized()
             || !matches!(
                 self.tcx.def_kind(request.value.0),
-                DefKind::AssocFn | DefKind::AssocConst { .. }
+                DefKind::AssocFn | DefKind::AssocConst
             )
             || request.value.1.has_non_region_param()
             || request.value.1.has_non_region_infer()
@@ -1677,10 +1679,7 @@ impl<'tcx> MonoQualificationCollector<'tcx> {
                 promoted: unevaluated.promoted,
             };
             let associated_key = (unevaluated.promoted.is_none()
-                && matches!(
-                    self.tcx.def_kind(unevaluated.def),
-                    DefKind::AssocConst { .. }
-                )
+                && matches!(self.tcx.def_kind(unevaluated.def), DefKind::AssocConst)
                 && self.tcx.trait_of_assoc(unevaluated.def).is_some())
             .then(|| {
                 self.tcx.erase_and_anonymize_regions(

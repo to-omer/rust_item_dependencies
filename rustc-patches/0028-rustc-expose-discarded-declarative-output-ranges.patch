@@ -1,4 +1,4 @@
-From 8883bbc82321d7cdf2107c110c3248ac957912e7 Mon Sep 17 00:00:00 2001
+From 74684b4ad92e018dd4ee0340e35987fdadeb152b Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Sun, 30 Aug 2026 18:00:00 +0900
 Subject: [PATCH] rustc: expose discarded declarative output ranges
@@ -10,21 +10,21 @@ Subject: [PATCH] rustc: expose discarded declarative output ranges
  compiler/rustc_expand/src/expand.rs           | 300 +++++++++++++++++-
  compiler/rustc_expand/src/mbe.rs              |   2 +
  compiler/rustc_expand/src/mbe/quoted.rs       |   8 +-
- compiler/rustc_expand/src/mbe/transcribe.rs   |   8 +-
- compiler/rustc_middle/src/ty/mod.rs           |   2 +
+ compiler/rustc_expand/src/mbe/transcribe.rs   |  12 +-
+ compiler/rustc_middle/src/ty/mod.rs           |   4 +-
  .../rustc_parse/src/parser/attr_wrapper.rs    |  52 ++-
  compiler/rustc_parse/src/parser/function.rs   |   4 +
  compiler/rustc_parse/src/parser/generics.rs   |   1 +
  compiler/rustc_parse/src/parser/mod.rs        |  19 ++
  compiler/rustc_parse/src/parser/stmt.rs       |   5 +-
- compiler/rustc_resolve/src/def_collector.rs   |   1 +
- compiler/rustc_resolve/src/macros.rs          | 177 ++++++++++-
+ compiler/rustc_resolve/src/def_collector.rs   |   5 +-
+ compiler/rustc_resolve/src/macros.rs          | 199 +++++++++++-
  .../auxiliary/macro-rule-observer-input.rs    | 126 ++++++++
  tests/ui-fulldeps/macro-rule-observer.rs      | 176 +++++++++-
- 17 files changed, 870 insertions(+), 30 deletions(-)
+ 17 files changed, 888 insertions(+), 44 deletions(-)
 
 diff --git a/compiler/rustc_ast/src/tokenstream.rs b/compiler/rustc_ast/src/tokenstream.rs
-index 6e1ca64ab..f21df7021 100644
+index aab42acb3..8a0da36df 100644
 --- a/compiler/rustc_ast/src/tokenstream.rs
 +++ b/compiler/rustc_ast/src/tokenstream.rs
 @@ -14,7 +14,7 @@
@@ -60,10 +60,10 @@ index 6e1ca64ab..f21df7021 100644
  /// relative to that node's first token. Distinct from `ParserRange` so the two
  /// kinds of range can't be mixed up.
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 65422a695..00f136d90 100644
+index b47de0dd6..7d84ed5ae 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -73,10 +73,10 @@ index 65422a695..00f136d90 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_expand/src/base.rs b/compiler/rustc_expand/src/base.rs
-index 0c8b43195..c98944692 100644
+index fd561851d..be468cccc 100644
 --- a/compiler/rustc_expand/src/base.rs
 +++ b/compiler/rustc_expand/src/base.rs
-@@ -1130,6 +1130,12 @@ fn record_macro_expansion_output_structure(
+@@ -1129,6 +1129,12 @@ fn record_macro_expansion_output_structure(
  
      fn mark_declarative_macro_output_census_incomplete(&mut self, invocation_id: LocalExpnId);
  
@@ -90,7 +90,7 @@ index 0c8b43195..c98944692 100644
          &mut self,
          invocation_id: LocalExpnId,
 diff --git a/compiler/rustc_expand/src/expand.rs b/compiler/rustc_expand/src/expand.rs
-index cb158b763..53c3c7f6c 100644
+index ea990b3cc..a26287fd1 100644
 --- a/compiler/rustc_expand/src/expand.rs
 +++ b/compiler/rustc_expand/src/expand.rs
 @@ -4,7 +4,9 @@
@@ -124,7 +124,7 @@ index cb158b763..53c3c7f6c 100644
                  owner_product_role: initial_owner_product_role(&fragment),
                  owner_child_roles: observe_owner_output.then(|| {
                      extra_placeholders
-@@ -2528,10 +2536,101 @@ struct InvocationCollector<'a, 'b> {
+@@ -2553,10 +2561,101 @@ struct InvocationCollector<'a, 'b> {
      monotonic: bool,
      inherited_macro_range: Option<rustc_ast::tokenstream::MacroParserRange>,
      macro_range_indices: FxHashMap<u32, usize>,
@@ -226,7 +226,7 @@ index cb158b763..53c3c7f6c 100644
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
  enum MacroOwnerProductRole {
      Dependent,
-@@ -2539,6 +2638,15 @@ enum MacroOwnerProductRole {
+@@ -2564,6 +2663,15 @@ enum MacroOwnerProductRole {
  }
  
  impl<'a, 'b> InvocationCollector<'a, 'b> {
@@ -242,7 +242,7 @@ index cb158b763..53c3c7f6c 100644
      fn cfg(&self) -> StripUnconfigured<'_> {
          StripUnconfigured {
              sess: self.cx.sess,
-@@ -2599,6 +2707,7 @@ fn next_bang_macro_range(&mut self) -> Option<rustc_ast::tokenstream::MacroParse
+@@ -2624,6 +2732,7 @@ fn next_bang_macro_range(&mut self) -> Option<rustc_ast::tokenstream::MacroParse
              complete: range.complete,
              use_trees: Vec::new(),
              macro_calls: Vec::new(),
@@ -250,7 +250,7 @@ index cb158b763..53c3c7f6c 100644
          })
      }
  
-@@ -2687,6 +2796,32 @@ fn take_first_attr(
+@@ -2712,6 +2821,32 @@ fn take_first_attr(
          attr
      }
  
@@ -280,10 +280,10 @@ index cb158b763..53c3c7f6c 100644
 +        }
 +    }
 +
-     // Detect use of feature-gated or invalid attributes on macro invocations
+     // Run attributes through the attribute parser
      // since they will not be detected after macro expansion.
      fn check_attributes(&self, attrs: &[ast::Attribute], call: &ast::MacCall) {
-@@ -2789,11 +2924,20 @@ fn expand_cfg_true(
+@@ -2812,11 +2947,20 @@ fn expand_cfg_true(
          res
      }
  
@@ -306,7 +306,7 @@ index cb158b763..53c3c7f6c 100644
                  attrs.insert(pos, cfg)
              }
          });
-@@ -2803,11 +2947,11 @@ fn flat_map_node<Node: InvocationCollectorNode<OutputTy: Default>>(
+@@ -2826,11 +2970,11 @@ fn flat_map_node<Node: InvocationCollectorNode<OutputTy: Default>>(
          &mut self,
          node: Node,
      ) -> Node::OutputTy {
@@ -322,7 +322,7 @@ index cb158b763..53c3c7f6c 100644
          output
      }
  
-@@ -2819,10 +2963,16 @@ fn flat_map_node_inner<Node: InvocationCollectorNode<OutputTy: Default>>(
+@@ -2842,10 +2986,16 @@ fn flat_map_node_inner<Node: InvocationCollectorNode<OutputTy: Default>>(
              return match self.take_first_attr(&mut node) {
                  Some((attr, pos, derives)) => match attr.name() {
                      Some(sym::cfg) => {
@@ -330,7 +330,7 @@ index cb158b763..53c3c7f6c 100644
                          let res = self.expand_cfg_true(&mut node, attr, pos);
                          match res {
                              EvalConfigResult::True => continue,
-                             EvalConfigResult::False { reason, reason_span } => {
+                             EvalConfigResult::False { reason } => {
 +                                let range = self.cfg_component_range(attr_id);
 +                                self.cx.resolver.record_declarative_macro_discarded_output(
 +                                    self.cx.current_expansion.id,
@@ -339,7 +339,7 @@ index cb158b763..53c3c7f6c 100644
                                  for ident in node.declared_idents() {
                                      self.cx.resolver.append_stripped_cfg_item(
                                          self.cx.current_expansion.lint_node_id,
-@@ -2932,11 +3082,11 @@ fn visit_node<Node: InvocationCollectorNode<OutputTy: Into<Node>> + DummyAstNode
+@@ -2955,11 +3105,11 @@ fn visit_node<Node: InvocationCollectorNode<OutputTy: Into<Node>> + DummyAstNode
          &mut self,
          node: &mut Node,
      ) {
@@ -355,7 +355,7 @@ index cb158b763..53c3c7f6c 100644
      }
  
      fn visit_node_inner<Node: InvocationCollectorNode<OutputTy: Into<Node>> + DummyAstNode>(
-@@ -2952,6 +3102,12 @@ fn visit_node_inner<Node: InvocationCollectorNode<OutputTy: Into<Node>> + DummyA
+@@ -2975,6 +3125,12 @@ fn visit_node_inner<Node: InvocationCollectorNode<OutputTy: Into<Node>> + DummyA
                              continue;
                          }
  
@@ -368,7 +368,7 @@ index cb158b763..53c3c7f6c 100644
                          node.expand_cfg_false(self, pos, span);
                          continue;
                      }
-@@ -3226,3 +3382,125 @@ pub fn default(crate_name: Symbol, features: &Features) -> ExpansionConfig<'_> {
+@@ -3249,3 +3405,125 @@ pub fn default(crate_name: Symbol, features: &Features) -> ExpansionConfig<'_> {
          }
      }
  }
@@ -508,10 +508,10 @@ index 3bed1f7b8..2d09d5320 100644
      tts: Vec<TokenTree>,
      /// The optional separator
 diff --git a/compiler/rustc_expand/src/mbe/quoted.rs b/compiler/rustc_expand/src/mbe/quoted.rs
-index 2779291ab..96a3966fb 100644
+index ff1607c9e..f790e70fe 100644
 --- a/compiler/rustc_expand/src/mbe/quoted.rs
 +++ b/compiler/rustc_expand/src/mbe/quoted.rs
-@@ -318,7 +318,13 @@ fn parse_tree<'a>(
+@@ -331,7 +331,13 @@ fn parse_tree<'a>(
                          if part.is_pattern() { count_metavar_decls(&sequence) } else { 0 };
                      TokenTree::Sequence(
                          delim_span,
@@ -527,10 +527,10 @@ index 2779291ab..96a3966fb 100644
                  }
  
 diff --git a/compiler/rustc_expand/src/mbe/transcribe.rs b/compiler/rustc_expand/src/mbe/transcribe.rs
-index d341f2925..8e8fd63b4 100644
+index 8a5b7465e..29ff6218f 100644
 --- a/compiler/rustc_expand/src/mbe/transcribe.rs
 +++ b/compiler/rustc_expand/src/mbe/transcribe.rs
-@@ -448,7 +448,11 @@ fn inventory_components(
+@@ -457,7 +457,11 @@ fn inventory_components(
          };
          let id = components.len();
          component_ids.insert(tree as *const mbe::TokenTree as usize, id);
@@ -543,7 +543,16 @@ index d341f2925..8e8fd63b4 100644
          let children = match tree {
              mbe::TokenTree::Delimited(_, _, delimited) => &delimited.tts,
              mbe::TokenTree::Sequence(_, sequence) => &sequence.tts,
-@@ -675,6 +679,7 @@ pub(super) fn transcribe<'a>(
+@@ -550,7 +554,7 @@ fn append_origins_for_tree(
+ ) {
+     let mut cursor = TokenCursor::new(TokenStream::new(vec![tree.clone()]));
+     loop {
+-        let (token, _) = cursor.next();
++        let (token, _) = cursor.next_and_bump();
+         if token.kind == token::Eof {
+             break;
+         }
+@@ -684,6 +688,7 @@ pub(super) fn transcribe<'a>(
                      complete: matcher_index.complete && matcher_observation_complete(matcher),
                      components: Vec::new(),
                      output_tokens: Vec::new(),
@@ -551,7 +560,16 @@ index d341f2925..8e8fd63b4 100644
                      owner_output: rustc_middle::ty::MacroOwnerOutput {
                          complete: false,
                          intrinsic: true,
-@@ -823,6 +828,7 @@ pub(super) fn transcribe<'a>(
+@@ -796,7 +801,7 @@ pub(super) fn transcribe<'a>(
+                         let mut cursor = TokenCursor::new(stream.clone());
+                         let mut parser_token_count = 0;
+                         loop {
+-                            let (token, _) = cursor.next();
++                            let (token, _) = cursor.next_and_bump();
+                             if token.kind == token::Eof {
+                                 break;
+                             }
+@@ -832,6 +837,7 @@ pub(super) fn transcribe<'a>(
                                      complete,
                                      components: tscx.components,
                                      output_tokens,
@@ -560,10 +578,19 @@ index d341f2925..8e8fd63b4 100644
                                          complete: false,
                                          intrinsic: true,
 diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
-index 789a713a3..beda4fa1a 100644
+index a76b04089..028938745 100644
 --- a/compiler/rustc_middle/src/ty/mod.rs
 +++ b/compiler/rustc_middle/src/ty/mod.rs
-@@ -467,6 +467,8 @@ pub struct MacroDeclarativeExpansion {
+@@ -51,7 +51,7 @@
+ use rustc_session::config::OptLevel;
+ use rustc_span::def_id::{LocalModId, ModId};
+ use rustc_span::hygiene::MacroKind;
+-use rustc_span::{DUMMY_SP, ExpnKind, Ident, Span, Symbol, bug};
++use rustc_span::{DUMMY_SP, ExpnId, ExpnKind, Ident, Span, Symbol, bug};
+ use rustc_target::callconv::FnAbi;
+ pub use rustc_type_ir::data_structures::{DelayedMap, DelayedSet};
+ pub use rustc_type_ir::fast_reject::DeepRejectCtxt;
+@@ -394,6 +394,8 @@ pub struct MacroDeclarativeExpansion {
      pub complete: bool,
      pub components: Vec<MacroTranscriberComponent>,
      pub output_tokens: Vec<MacroOutputTokenOrigin>,
@@ -678,10 +705,10 @@ index d333b52ee..9cf0b9029 100644
                      *existing = existing.clone().with_macro_parser_range(range);
                  }
 diff --git a/compiler/rustc_parse/src/parser/function.rs b/compiler/rustc_parse/src/parser/function.rs
-index 1523aba4b..3ee00e1f7 100644
+index d3aba0b98..537ab685c 100644
 --- a/compiler/rustc_parse/src/parser/function.rs
 +++ b/compiler/rustc_parse/src/parser/function.rs
-@@ -735,6 +735,7 @@ pub(super) fn parse_param_general(
+@@ -740,6 +740,7 @@ pub(super) fn parse_param_general(
              if let Some(mut param) = this.parse_self_param()? {
                  param.attrs = attrs;
                  let res = if first_param { Ok(param) } else { this.recover_bad_self_param(param) };
@@ -689,15 +716,15 @@ index 1523aba4b..3ee00e1f7 100644
                  return Ok((res?, Trailing::No, UsePreAttrPos::No));
              }
  
-@@ -774,6 +775,7 @@ pub(super) fn parse_param_general(
-                         let guar = err.emit();
+@@ -779,6 +780,7 @@ pub(super) fn parse_param_general(
+                         let guar = err.emit_err();
                          let mut arg = dummy_arg(ident, guar);
                          arg.span = pat_span;
 +                        this.capture_observed_trailing_token(this.token == token::Comma);
                          Ok((arg, Trailing::No, UsePreAttrPos::No))
                      } else {
                          Err(err)
-@@ -795,6 +797,7 @@ pub(super) fn parse_param_general(
+@@ -798,6 +800,7 @@ pub(super) fn parse_param_general(
                          && let Some(guar) =
                              this.check_trailing_angle_brackets(segment, &[exp!(CloseParen)])
                      {
@@ -705,7 +732,7 @@ index 1523aba4b..3ee00e1f7 100644
                          return Ok((
                              dummy_arg(segment.ident, guar),
                              Trailing::No,
-@@ -827,6 +830,7 @@ pub(super) fn parse_param_general(
+@@ -839,6 +842,7 @@ pub(super) fn parse_param_general(
              };
  
              let span = lo.to(this.prev_token.span);
@@ -714,7 +741,7 @@ index 1523aba4b..3ee00e1f7 100644
              Ok((
                  Param { attrs, id: ast::DUMMY_NODE_ID, is_placeholder: false, pat, span, ty },
 diff --git a/compiler/rustc_parse/src/parser/generics.rs b/compiler/rustc_parse/src/parser/generics.rs
-index ec9860c0f..5caca9abe 100644
+index 5d2aa1bed..550898cef 100644
 --- a/compiler/rustc_parse/src/parser/generics.rs
 +++ b/compiler/rustc_parse/src/parser/generics.rs
 @@ -495,6 +495,7 @@ fn parse_where_clause_common(
@@ -726,10 +753,10 @@ index ec9860c0f..5caca9abe 100644
              })?;
              match predicate {
 diff --git a/compiler/rustc_parse/src/parser/mod.rs b/compiler/rustc_parse/src/parser/mod.rs
-index 9e79bf289..f829b06bf 100644
+index fb664231e..9f4d327d1 100644
 --- a/compiler/rustc_parse/src/parser/mod.rs
 +++ b/compiler/rustc_parse/src/parser/mod.rs
-@@ -166,8 +166,10 @@ struct ObservedNodeRanges {
+@@ -170,8 +170,10 @@ struct ObservedNodeRanges {
      scope: u32,
      full_start: u32,
      body_start: u32,
@@ -740,7 +767,7 @@ index 9e79bf289..f829b06bf 100644
  }
  
  pub fn with_macro_output_observer<R>(observe: bool, f: impl FnOnce() -> R) -> R {
-@@ -206,6 +208,7 @@ pub fn with_macro_output_fragment<R>(
+@@ -210,6 +212,7 @@ pub fn with_macro_output_fragment<R>(
                  complete: start.1 && end.1 && start.0 < end.0,
                  use_trees: ranges.use_trees,
                  macro_calls: ranges.macro_calls,
@@ -748,7 +775,7 @@ index 9e79bf289..f829b06bf 100644
              };
              (result, Some(root))
          })
-@@ -276,6 +279,7 @@ fn merge_observed_node_ranges_into_parent(ranges: ObservedNodeRanges) {
+@@ -280,6 +283,7 @@ fn merge_observed_node_ranges_into_parent(ranges: ObservedNodeRanges) {
          if let Some(parent) = scopes.borrow_mut().last_mut() {
              parent.use_trees.extend(ranges.use_trees);
              parent.macro_calls.extend(ranges.macro_calls);
@@ -756,7 +783,7 @@ index 9e79bf289..f829b06bf 100644
          }
      });
  }
-@@ -307,6 +311,21 @@ fn finish_observed_use_tree(slot: Option<(usize, (u32, bool))>, range_end: (u32,
+@@ -311,6 +315,21 @@ fn finish_observed_use_tree(slot: Option<(usize, (u32, bool))>, range_end: (u32,
  }
  
  impl<'a> Parser<'a> {
@@ -779,7 +806,7 @@ index 9e79bf289..f829b06bf 100644
          macro_output_observer_active().then(|| self.observer_token_stream_pos())
      }
 diff --git a/compiler/rustc_parse/src/parser/stmt.rs b/compiler/rustc_parse/src/parser/stmt.rs
-index 66d4405ee..97a180f1f 100644
+index 2c7d5d6ea..9a8557822 100644
 --- a/compiler/rustc_parse/src/parser/stmt.rs
 +++ b/compiler/rustc_parse/src/parser/stmt.rs
 @@ -145,7 +145,9 @@ pub fn parse_stmt_without_recovery(
@@ -802,10 +829,10 @@ index 66d4405ee..97a180f1f 100644
                  },
              )?;
 diff --git a/compiler/rustc_resolve/src/def_collector.rs b/compiler/rustc_resolve/src/def_collector.rs
-index eefaf3d11..3d71cc3ca 100644
+index a287340a3..8322e250e 100644
 --- a/compiler/rustc_resolve/src/def_collector.rs
 +++ b/compiler/rustc_resolve/src/def_collector.rs
-@@ -65,6 +65,7 @@ pub(crate) fn next_macro_use_tree_range(&mut self) -> Option<MacroParserRange> {
+@@ -64,6 +64,7 @@ pub(crate) fn next_macro_use_tree_range(&mut self) -> Option<MacroParserRange> {
              complete: range.complete,
              use_trees: Vec::new(),
              macro_calls: Vec::new(),
@@ -813,11 +840,22 @@ index eefaf3d11..3d71cc3ca 100644
          })
      }
  
+@@ -508,7 +509,9 @@ fn visit_assoc_item(&mut self, i: &'a AssocItem, ctxt: visit::AssocCtxt) {
+                 | AssocItemKind::Delegation(Delegation { ident, .. }) => {
+                     (*ident, DefKind::AssocFn, ValueNS)
+                 }
+-                AssocItemKind::Const(ConstItem { ident, .. }) => (*ident, DefKind::AssocConst, ValueNS),
++                AssocItemKind::Const(ConstItem { ident, .. }) => {
++                    (*ident, DefKind::AssocConst, ValueNS)
++                }
+                 AssocItemKind::Type(TyAlias { ident, .. }) => (*ident, DefKind::AssocTy, TypeNS),
+                 AssocItemKind::MacCall(..) => {
+                     self.visit_macro_invoc(i.id);
 diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
-index 87ca088a7..89bc9c20f 100644
+index 664c55cad..df20bb04a 100644
 --- a/compiler/rustc_resolve/src/macros.rs
 +++ b/compiler/rustc_resolve/src/macros.rs
-@@ -24,7 +24,8 @@
+@@ -27,7 +27,8 @@
  use rustc_middle::middle::stability;
  use rustc_middle::ty::{
      DeriveHelperUse, DeriveOutputInfluence, MacroImplementationKind, MacroInvocationFragmentKind,
@@ -827,6 +865,19 @@ index 87ca088a7..89bc9c20f 100644
  };
  use rustc_session::Session;
  use rustc_session::diagnostics::feature_err;
+@@ -45,9 +46,9 @@
+ use crate::hygiene::Macros20NormalizedSyntaxContext;
+ use crate::imports::Import;
+ use crate::{
+-    BindingKey, CmResolver, Decl, DeclKind, DeriveData, DeriveObservationState,
+-    Determinacy, Finalize, IdentKey, InvocationParent, ModuleKind, ModuleOrUniformRoot,
+-    ParentScope, PathResult, Res, ResolutionError, Resolver, ScopeSet, Segment, Used,
++    BindingKey, CmResolver, Decl, DeclKind, DeriveData, DeriveObservationState, Determinacy,
++    Finalize, IdentKey, InvocationParent, ModuleKind, ModuleOrUniformRoot, ParentScope, PathResult,
++    Res, ResolutionError, Resolver, ScopeSet, Segment, Used,
+ };
+ 
+ /// Name declaration produced by a `macro_rules` item definition.
 @@ -166,6 +167,133 @@ fn macro_implementation_kind(ext: &SyntaxExtension) -> MacroImplementationKind {
      }
  }
@@ -1029,6 +1080,57 @@ index 87ca088a7..89bc9c20f 100644
          if !classification_precise {
              intrinsic = true;
          }
+@@ -697,8 +872,10 @@ fn declarative_macro_input_origin(
+         invocation: LocalExpnId,
+         stream: &rustc_ast::tokenstream::TokenStream,
+     ) -> Option<(LocalExpnId, Option<std::ops::Range<u32>>)> {
+-        if let Some((handle, expansion, tokens)) =
+-            self.declarative_macro_token_streams.get(&stream.observer_identity())
++        // Empty streams share an allocation, so their pointer is not provenance.
++        if !stream.is_empty()
++            && let Some((handle, expansion, tokens)) =
++                self.declarative_macro_token_streams.get(&stream.observer_identity())
+             && handle.matches(stream)
+         {
+             return Some((*expansion, tokens.clone()));
+@@ -868,7 +1045,7 @@ fn resolve_derives(
+         }
+         {
+             let child_count = entry.resolutions.len();
+-            let mut observations = self.derive_observation_states.borrow_mut(self);
++            let mut observations = self.derive_observation_states.borrow_mut_checked(self);
+             if let Some(previous) = observations.get(&expn_id).map(|state| state.child_count) {
+                 if previous != child_count {
+                     self.dcx().bug("a derive child inventory changed after it was finalized");
+@@ -1073,8 +1250,8 @@ fn record_derive_output_influences(
+         providers: Option<&[LocalExpnId]>,
+     ) -> bool {
+         let Some(providers) = providers else { return false };
+-        let mut influences = self.derive_output_influences.borrow_mut(self);
+-        let mut observations = self.derive_observation_states.borrow_mut(self);
++        let mut influences = self.derive_output_influences.borrow_mut_checked(self);
++        let mut observations = self.derive_observation_states.borrow_mut_checked(self);
+         let Some(observation) = observations.get_mut(&target) else {
+             self.dcx().bug("a finalized derive output must have an observation state");
+         };
+@@ -1090,7 +1267,7 @@ fn record_derive_output_influences(
+     }
+ 
+     fn mark_derive_observation_incomplete(&mut self, target: LocalExpnId) {
+-        let mut observations = self.derive_observation_states.borrow_mut(self);
++        let mut observations = self.derive_observation_states.borrow_mut_checked(self);
+         let Some(observation) = observations.get_mut(&target) else {
+             self.dcx().bug("an ambiguous derive-helper use must have an observation state");
+         };
+@@ -1108,7 +1285,7 @@ fn record_derive_helper_use(
+             use_span,
+             provider_expansion: provider.map(LocalExpnId::to_expn_id),
+         });
+-        let mut observations = self.derive_observation_states.borrow_mut(self);
++        let mut observations = self.derive_observation_states.borrow_mut_checked(self);
+         let Some(observation) = observations.get_mut(&target) else {
+             self.dcx().bug("a resolved derive-helper use must have an observation state");
+         };
 diff --git a/tests/ui-fulldeps/auxiliary/macro-rule-observer-input.rs b/tests/ui-fulldeps/auxiliary/macro-rule-observer-input.rs
 index 4fc959c62..58b0747ba 100644
 --- a/tests/ui-fulldeps/auxiliary/macro-rule-observer-input.rs

@@ -1,4 +1,4 @@
-From 5fcd9df7e60b04efd26a91736434f7055883ba02 Mon Sep 17 00:00:00 2001
+From 75ca6eef5c5291ecafca3fabb4103ea521f5c103 Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Tue, 11 Aug 2026 04:20:24 +0900
 Subject: [PATCH] rustc: preserve selected import provenance
@@ -7,19 +7,19 @@ Subject: [PATCH] rustc: preserve selected import provenance
  compiler/rustc_driver_impl/src/lib.rs         |  2 +-
  compiler/rustc_hir_typeck/src/method/mod.rs   | 13 +++++++
  compiler/rustc_hir_typeck/src/writeback.rs    |  4 ++
- compiler/rustc_middle/src/ty/mod.rs           | 18 ++++++++-
+ compiler/rustc_middle/src/middle/resolve.rs   | 16 ++++++++
  .../rustc_middle/src/ty/typeck_results.rs     | 13 +++++++
  compiler/rustc_resolve/src/ident.rs           |  5 ++-
  compiler/rustc_resolve/src/imports.rs         |  3 +-
  compiler/rustc_resolve/src/late.rs            | 34 ++++++++++++++---
- compiler/rustc_resolve/src/lib.rs             | 38 ++++++++++++++++++-
- 9 files changed, 119 insertions(+), 11 deletions(-)
+ compiler/rustc_resolve/src/lib.rs             | 37 +++++++++++++++++++
+ 9 files changed, 118 insertions(+), 9 deletions(-)
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index b21e7e5bb..52c5ed7c6 100644
+index 0db758064..5c0421cc7 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -29,10 +29,10 @@ index b21e7e5bb..52c5ed7c6 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_hir_typeck/src/method/mod.rs b/compiler/rustc_hir_typeck/src/method/mod.rs
-index 3425ba5d7..4d7b98da4 100644
+index 16127b7d8..ec1457aaf 100644
 --- a/compiler/rustc_hir_typeck/src/method/mod.rs
 +++ b/compiler/rustc_hir_typeck/src/method/mod.rs
-@@ -253,6 +253,13 @@ pub(crate) fn lookup_method(
+@@ -252,6 +252,13 @@ pub(crate) fn lookup_method(
              return Err(IllegalSizedBound { candidates, needs_mut, bound_span: span, self_expr });
          }
  
@@ -46,7 +46,7 @@ index 3425ba5d7..4d7b98da4 100644
          Ok(result.callee)
      }
  
-@@ -566,6 +573,12 @@ pub(crate) fn resolve_fully_qualified_call(
+@@ -565,6 +572,12 @@ pub(crate) fn resolve_fully_qualified_call(
  
          let def_kind = pick.item.as_def_kind();
          tcx.check_stability(pick.item.def_id, Some(expr_id), span, Some(method_name.span));
@@ -60,7 +60,7 @@ index 3425ba5d7..4d7b98da4 100644
      }
  
 diff --git a/compiler/rustc_hir_typeck/src/writeback.rs b/compiler/rustc_hir_typeck/src/writeback.rs
-index 7b1f38f88..c47b3272a 100644
+index 5ae65ad26..0fc5b35b7 100644
 --- a/compiler/rustc_hir_typeck/src/writeback.rs
 +++ b/compiler/rustc_hir_typeck/src/writeback.rs
 @@ -85,6 +85,10 @@ pub(crate) fn resolve_type_vars_in_body(
@@ -74,20 +74,11 @@ index 7b1f38f88..c47b3272a 100644
          debug!("writeback: typeck results for {:?} are {:#?}", item_def_id, wbcx.typeck_results);
  
          self.tcx.arena.alloc(wbcx.typeck_results)
-diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
-index cd9e5f690..41456ea67 100644
---- a/compiler/rustc_middle/src/ty/mod.rs
-+++ b/compiler/rustc_middle/src/ty/mod.rs
-@@ -113,7 +113,7 @@
-     UserTypeKind,
- };
- use crate::diagnostics::{OpaqueHiddenTypeMismatch, TypeMismatchReason};
--use crate::metadata::{AmbigModChild, ModChild};
-+use crate::metadata::{AmbigModChild, ModChild, Reexport};
- use crate::middle::privacy::EffectiveVisibilities;
- use crate::mir::{Body, CoroutineLayout, CoroutineSavedLocal, MirPhase, SourceInfo};
- use crate::query::{IntoQueryKey, Providers};
-@@ -184,6 +184,11 @@ pub struct ResolverGlobalCtxt {
+diff --git a/compiler/rustc_middle/src/middle/resolve.rs b/compiler/rustc_middle/src/middle/resolve.rs
+index c34758e64..33c254493 100644
+--- a/compiler/rustc_middle/src/middle/resolve.rs
++++ b/compiler/rustc_middle/src/middle/resolve.rs
+@@ -172,6 +172,11 @@ pub struct ResolverGlobalCtxt {
      pub macro_reachable_adts: FxIndexMap<LocalDefId, FxIndexSet<LocalDefId>>,
      pub extern_crate_map: UnordMap<LocalDefId, CrateNum>,
      pub maybe_unused_trait_imports: FxIndexSet<LocalDefId>,
@@ -99,8 +90,8 @@ index cd9e5f690..41456ea67 100644
      pub module_children: LocalDefIdMap<Vec<ModChild>>,
      pub ambig_module_children: LocalDefIdMap<Vec<AmbigModChild>>,
      pub glob_map: FxIndexMap<LocalDefId, FxIndexSet<Symbol>>,
-@@ -204,6 +209,17 @@ pub struct ResolverGlobalCtxt {
-     pub delegation_infos: FxIndexMap<LocalDefId, DelegationInfo>,
+@@ -197,6 +202,17 @@ pub struct ResolverGlobalCtxt {
+         FxIndexMap<LocalDefId, FxIndexMap<Ident, DelegationInherentFnKind>>,
  }
  
 +#[derive(Debug, StableHash)]
@@ -108,7 +99,7 @@ index cd9e5f690..41456ea67 100644
 +    pub owner: LocalDefId,
 +    pub path_span: Span,
 +    pub segment_span: Span,
-+    pub namespace: hir::def::Namespace,
++    pub namespace: Namespace,
 +    pub target: Res<!>,
 +    /// Ordered from the use-site-visible import towards the original item.
 +    pub import_chain: Vec<Reexport>,
@@ -118,7 +109,7 @@ index cd9e5f690..41456ea67 100644
  pub struct PerOwnerResolverData<'tcx> {
      pub node_id_to_def_id: NodeMap<LocalDefId> = Default::default(),
 diff --git a/compiler/rustc_middle/src/ty/typeck_results.rs b/compiler/rustc_middle/src/ty/typeck_results.rs
-index ff7cef361..1d55f197d 100644
+index 509ff9874..baf3ea0d9 100644
 --- a/compiler/rustc_middle/src/ty/typeck_results.rs
 +++ b/compiler/rustc_middle/src/ty/typeck_results.rs
 @@ -162,6 +162,10 @@ pub struct TypeckResults<'tcx> {
@@ -156,10 +147,10 @@ index ff7cef361..1d55f197d 100644
          &self,
      ) -> LocalTableInContext<'_, Result<SplattedDef<'tcx>, ErrorGuaranteed>> {
 diff --git a/compiler/rustc_resolve/src/ident.rs b/compiler/rustc_resolve/src/ident.rs
-index 2a1b208f9..c855a43cf 100644
+index d743093aa..8430e750c 100644
 --- a/compiler/rustc_resolve/src/ident.rs
 +++ b/compiler/rustc_resolve/src/ident.rs
-@@ -1350,7 +1350,7 @@ fn finalize_module_binding(
+@@ -1365,7 +1365,7 @@ fn finalize_module_binding(
          finalize: Finalize,
          shadowing: Shadowing,
      ) -> Result<Decl<'ra>, ControlFlow<Determinacy, Determinacy>> {
@@ -168,7 +159,7 @@ index 2a1b208f9..c855a43cf 100644
  
          let Some(binding) = binding else {
              return Err(ControlFlow::Continue(Determined));
-@@ -1381,6 +1381,9 @@ fn finalize_module_binding(
+@@ -1396,6 +1396,9 @@ fn finalize_module_binding(
              self.macro_expanded_macro_export_errors.insert((path_span, binding.span));
          }
  
@@ -179,10 +170,10 @@ index 2a1b208f9..c855a43cf 100644
          return Ok(binding);
      }
 diff --git a/compiler/rustc_resolve/src/imports.rs b/compiler/rustc_resolve/src/imports.rs
-index 499f9ea29..d74e6f8fd 100644
+index 5cd45c5de..4e4ebedaf 100644
 --- a/compiler/rustc_resolve/src/imports.rs
 +++ b/compiler/rustc_resolve/src/imports.rs
-@@ -1199,7 +1199,8 @@ fn finalize_import(&mut self, import: Import<'ra>) -> Option<UnresolvedImportErr
+@@ -1200,7 +1200,8 @@ fn finalize_import(&mut self, import: Import<'ra>) -> Option<UnresolvedImportErr
              errors.iter().filter(|error| error.warning.is_none()).count()
          };
          let prev_ambiguity_errors_len = ambiguity_errors_len(&self.ambiguity_errors);
@@ -193,10 +184,10 @@ index 499f9ea29..d74e6f8fd 100644
          // We'll provide more context to the privacy errors later, up to `len`.
          let privacy_errors_len = self.privacy_errors.len();
 diff --git a/compiler/rustc_resolve/src/late.rs b/compiler/rustc_resolve/src/late.rs
-index c21d3653a..9d1754c23 100644
+index e1787eadf..3bdb0fa62 100644
 --- a/compiler/rustc_resolve/src/late.rs
 +++ b/compiler/rustc_resolve/src/late.rs
-@@ -962,7 +962,10 @@ fn visit_ty(&mut self, ty: &'ast Ty) {
+@@ -976,7 +976,10 @@ fn visit_ty(&mut self, ty: &'ast Ty) {
                      .resolve_ident_in_lexical_scope(
                          self_ty,
                          TypeNS,
@@ -208,7 +199,7 @@ index c21d3653a..9d1754c23 100644
                          None,
                      )
                      .map_or(Res::Err, |d| d.res());
-@@ -3439,7 +3442,8 @@ fn with_optional_trait_ref<T>(
+@@ -3475,7 +3478,8 @@ fn with_optional_trait_ref<T>(
                  &None,
                  &path,
                  PathSource::Trait(AliasPossibility::No),
@@ -218,7 +209,7 @@ index c21d3653a..9d1754c23 100644
                  RecordPartialRes::Yes,
                  None,
              );
-@@ -4407,6 +4411,12 @@ fn try_resolve_as_non_binding(
+@@ -4527,6 +4531,12 @@ fn try_resolve_as_non_binding(
              ) if is_syntactic_ambiguity => {
                  // Disambiguate in favor of a unit struct/variant or constant pattern.
                  if let Some(binding) = binding {
@@ -231,7 +222,7 @@ index c21d3653a..9d1754c23 100644
                      self.r.record_use(ident, binding, Used::Other);
                  }
                  Some(res)
-@@ -4499,7 +4509,7 @@ fn smart_resolve_path(
+@@ -4619,7 +4629,7 @@ fn smart_resolve_path(
              qself,
              &Segment::from_path(path),
              source,
@@ -240,7 +231,7 @@ index c21d3653a..9d1754c23 100644
              RecordPartialRes::Yes,
              None,
          );
-@@ -4830,18 +4840,24 @@ fn resolve_qpath_anywhere(
+@@ -4941,18 +4951,24 @@ fn resolve_qpath_anywhere(
          source: PathSource<'_, 'ast, 'ra>,
      ) -> Result<Option<PartialRes>, Spanned<ResolutionError<'ra>>> {
          let mut fin_res = None;
@@ -266,7 +257,7 @@ index c21d3653a..9d1754c23 100644
                          }
                      }
                  }
-@@ -4856,6 +4872,7 @@ fn resolve_qpath_anywhere(
+@@ -4967,6 +4983,7 @@ fn resolve_qpath_anywhere(
              return Ok(Some(res));
          }
  
@@ -274,7 +265,7 @@ index c21d3653a..9d1754c23 100644
          Ok(fin_res)
      }
  
-@@ -4890,7 +4907,7 @@ fn resolve_qpath(
+@@ -5001,7 +5018,7 @@ fn resolve_qpath(
                  &None,
                  &path[..qself.position],
                  PathSource::Trait(AliasPossibility::No),
@@ -283,7 +274,7 @@ index c21d3653a..9d1754c23 100644
                  RecordPartialRes::No,
                  Some(&qself),
              );
-@@ -4915,7 +4932,7 @@ fn resolve_qpath(
+@@ -5026,7 +5043,7 @@ fn resolve_qpath(
                  &None,
                  &path[..=qself.position],
                  PathSource::TraitItem(ns, &source),
@@ -292,7 +283,7 @@ index c21d3653a..9d1754c23 100644
                  RecordPartialRes::No,
                  Some(&qself),
              );
-@@ -4929,6 +4946,7 @@ fn resolve_qpath(
+@@ -5040,6 +5057,7 @@ fn resolve_qpath(
              )));
          }
  
@@ -300,7 +291,7 @@ index c21d3653a..9d1754c23 100644
          let result = match self.resolve_path(path, Some(ns), Some(finalize), source) {
              PathResult::NonModule(path_res) => path_res,
              PathResult::Module(ModuleOrUniformRoot::Module(module)) if !module.is_normal() => {
-@@ -4956,6 +4974,10 @@ fn resolve_qpath(
+@@ -5067,6 +5085,10 @@ fn resolve_qpath(
                  if (ns == TypeNS || path.len() > 1)
                      && PrimTy::from_name(path[0].ident.name).is_some() =>
              {
@@ -312,19 +303,18 @@ index c21d3653a..9d1754c23 100644
                  let tcx = self.r.tcx();
  
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index b7e57ad8e..e5cfcfc07 100644
+index 0a96becf9..581ae2504 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
-@@ -65,7 +65,7 @@
- use rustc_middle::middle::privacy::EffectiveVisibilities;
- use rustc_middle::query::Providers;
- use rustc_middle::ty::{
--    self, DelegationInfo, MainDefinition, PerOwnerResolverData, RegisteredTools,
-+    self, DelegationInfo, MainDefinition, PerOwnerResolverData, RegisteredTools, ResolvedImportUse,
-     ResolverAstLowering, ResolverGlobalCtxt, TyCtxt, TyCtxtFeed, Visibility,
+@@ -64,6 +64,7 @@
+ use rustc_middle::middle::resolve::{
+     AmbigModChild, DelegationInfo, DelegationInherentFnKind, DocLinkResMap, MainDefinition,
+     ModChild, PartialRes, PerOwnerResolverData, Reexport, ResolverAstLowering, ResolverGlobalCtxt,
++    ResolvedImportUse,
  };
- use rustc_middle::{bug, span_bug};
-@@ -1366,6 +1366,9 @@ pub struct Resolver<'ra, 'tcx> {
+ use rustc_middle::query::Providers;
+ use rustc_middle::ty::{self, RegisteredTools, TyCtxt, TyCtxtFeed, Visibility};
+@@ -1385,6 +1386,9 @@ pub struct Resolver<'ra, 'tcx> {
      /// An import will be inserted into this map if it has been used.
      import_use_map: FxHashMap<Import<'ra>, Used> = default::fx_hash_map(),
  
@@ -334,7 +324,7 @@ index b7e57ad8e..e5cfcfc07 100644
      /// `CrateNum` resolutions of `extern crate` items.
      extern_crate_map: UnordMap<LocalDefId, CrateNum> = Default::default(),
      module_children: LocalDefIdMap<Vec<ModChild>> = Default::default(),
-@@ -1941,6 +1944,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
+@@ -1974,6 +1978,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
          let expn_that_defined = self.expn_that_defined;
          let extern_crate_map = self.extern_crate_map;
          let maybe_unused_trait_imports = self.maybe_unused_trait_imports;
@@ -342,7 +332,7 @@ index b7e57ad8e..e5cfcfc07 100644
          let glob_map = self.glob_map;
          let main_def = self.main_def;
          let confused_type_with_std_module = self.confused_type_with_std_module;
-@@ -1970,6 +1974,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
+@@ -2004,6 +2009,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
              ambig_module_children: self.ambig_module_children,
              glob_map,
              maybe_unused_trait_imports,
@@ -350,7 +340,7 @@ index b7e57ad8e..e5cfcfc07 100644
              main_def,
              trait_impls: self.trait_impls,
              proc_macros,
-@@ -2308,6 +2313,27 @@ fn record_use(&mut self, ident: Ident, used_decl: Decl<'ra>, used: Used) {
+@@ -2347,6 +2353,27 @@ fn record_use(&mut self, ident: Ident, used_decl: Decl<'ra>, used: Used) {
          }
      }
  
@@ -378,7 +368,7 @@ index b7e57ad8e..e5cfcfc07 100644
      #[inline]
      fn add_to_glob_map(&mut self, import: Import<'_>, name: Symbol) {
          if let ImportKind::Glob { def_id, .. } = import.kind {
-@@ -2805,6 +2831,11 @@ struct Finalize {
+@@ -2845,6 +2872,11 @@ struct Finalize {
      stage: Stage = Stage::Early,
      /// Some import data, in case we are resolving an import's final segment.
      import: Option<ImportSummary> = None,
@@ -390,7 +380,7 @@ index b7e57ad8e..e5cfcfc07 100644
  }
  
  impl Finalize {
-@@ -2815,6 +2846,11 @@ fn new(node_id: NodeId, path_span: Span) -> Finalize {
+@@ -2855,6 +2887,11 @@ fn new(node_id: NodeId, path_span: Span) -> Finalize {
      fn with_root_span(node_id: NodeId, path_span: Span, root_span: Span) -> Finalize {
          Finalize { node_id, path_span, root_span, .. }
      }

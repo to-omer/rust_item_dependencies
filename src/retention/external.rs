@@ -216,9 +216,10 @@ pub(super) fn collect_external_crate_facts(
     definition_units: &[SourceUnitId],
     external_artifact_directories: &[PathBuf],
 ) -> Result<ExternalCrateFacts, RetentionError> {
+    use rustc_attr_ir::find_attr;
+    use rustc_attr_ir::lang_items::LangItem;
     use rustc_crate_store::CrateDepKind;
-    use rustc_hir::attrs::LangItem;
-    use rustc_hir::{ItemKind, find_attr};
+    use rustc_hir::ItemKind;
     use rustc_middle::ty::{CompilerMetadataProvider, CompilerMetadataRequirement};
     use rustc_span::kw;
 

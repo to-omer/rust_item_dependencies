@@ -10,18 +10,20 @@ use std::sync::{Arc, Mutex};
 
 use rustc_ast as ast;
 use rustc_ast::visit::{self, AssocCtxt, Visitor};
+use rustc_attr_ir::find_attr;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_errors::emitter::Emitter;
 use rustc_errors::formatting::{format_diag_message, format_diag_messages};
-use rustc_errors::{DiagInner, E0463, E0554, E0658, ErrCode, Level, SuggestionStyle, Suggestions};
+use rustc_errors::{
+    DiagInner, E0463, E0554, E0658, ErrCode, Level, Sublevel, SuggestionStyle, Suggestions,
+};
 use rustc_expand::config::{StripUnconfigured, features, pre_configure_attrs};
 use rustc_feature::{Features, UnstableFeatures};
 use rustc_hir as hir;
 use rustc_hir::def::{DefKind, Res};
 use rustc_hir::def_id::{CRATE_DEF_ID, LocalDefId};
-use rustc_hir::find_attr;
 use rustc_interface::interface::{Compiler, Config};
-use rustc_middle::metadata::Reexport;
+use rustc_middle::middle::resolve::Reexport;
 #[cfg(rust_item_dependencies_patched)]
 use rustc_middle::ty::MacroImplementationKind;
 use rustc_middle::ty::{self, GenericArgKind, Instance, TyCtxt};
@@ -2426,17 +2428,14 @@ impl CapturingEmitter {
         }
         for child in &diagnostic.children {
             let level = match child.level {
-                Level::Bug | Level::Fatal | Level::Error | Level::DelayedBug => {
-                    DiagnosticLevel::Error
-                }
-                Level::ForceWarning | Level::Warning => DiagnosticLevel::Warning,
-                Level::Note | Level::OnceNote | Level::FailureNote => DiagnosticLevel::Note,
-                Level::Help | Level::OnceHelp => DiagnosticLevel::Help,
-                Level::Allow | Level::Expect => continue,
+                Sublevel::Error => DiagnosticLevel::Error,
+                Sublevel::Warning => DiagnosticLevel::Warning,
+                Sublevel::Note | Sublevel::OnceNote => DiagnosticLevel::Note,
+                Sublevel::Help | Sublevel::OnceHelp => DiagnosticLevel::Help,
             };
             add(
                 level,
-                format_diag_messages(&child.messages, &diagnostic.args).into_owned(),
+                format_diag_messages(&child.messages, &diagnostic.args),
                 child.span.primary_span(),
             );
             for (span, label) in child.span.span_labels_raw() {
@@ -2486,7 +2485,7 @@ impl Emitter for CapturingEmitter {
                 .span
                 .primary_span()
                 .and_then(|span| self.normalized_range(span)),
-            message: format_diag_messages(&diagnostic.messages, &diagnostic.args).into_owned(),
+            message: format_diag_messages(&diagnostic.messages, &diagnostic.args),
         };
         let related = self.related_messages(&diagnostic);
         self.diagnostics

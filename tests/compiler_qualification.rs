@@ -937,15 +937,22 @@ fn assert_import_provenance_oracle(source: &str, report: &QualificationReport) {
             && record.path_range == primitive_module_path
             && record.segment_range == (primitive_module_path.0, primitive_module_path.0 + 2)
     });
+    let [local_import, std_reexport, core_reexport] = primitive_module_site.import_chain.as_slice()
+    else {
+        panic!(
+            "expected the local import and the std and core reexports: {primitive_module_site:?}"
+        );
+    };
     assert_eq!(
-        primitive_module_site
-            .import_chain
-            .iter()
-            .map(|step| step.kind)
-            .collect::<Vec<_>>(),
-        vec![ImportKindProbe::Single],
-        "a real std::u8 module resolution must survive the primitive fallback transaction"
+        local_import.source_range,
+        Some(all_marker_ranges(source, "std::u8")[1]),
+        "the local import for the real std::u8 module must survive primitive fallback"
     );
+    for step in [local_import, std_reexport, core_reexport] {
+        assert_eq!(step.kind, ImportKindProbe::Single);
+    }
+    assert!(std_reexport.source_range.is_none());
+    assert!(core_reexport.source_range.is_none());
 }
 
 #[cfg(rust_item_dependencies_patched)]

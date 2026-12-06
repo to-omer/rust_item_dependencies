@@ -1,37 +1,38 @@
-From 6232aed55c09d45e725499c8d890fdd0dcf93575 Mon Sep 17 00:00:00 2001
+From c7980f9595bfddc12ef2eeb3880a20c406b55e5f Mon Sep 17 00:00:00 2001
 From: rust-item-dependencies <rust-item-dependencies@invalid.example>
 Date: Thu, 27 Aug 2026 21:44:12 +0900
 Subject: [PATCH] rustc: observe unused built-in derive dependencies
 
 ---
- compiler/rustc_builtin_macros/src/derive.rs   |  23 +-
- .../src/deriving/clone.rs                     |   9 +-
- .../src/deriving/cmp/partial_ord.rs           |   5 +-
+ compiler/rustc_builtin_macros/src/derive.rs   |  29 +-
+ .../src/deriving/clone.rs                     |   7 +-
+ .../src/deriving/partial_ord.rs               |   9 +-
  compiler/rustc_driver_impl/src/lib.rs         |   2 +-
  compiler/rustc_expand/src/base.rs             |  14 +-
  compiler/rustc_expand/src/expand.rs           |  63 ++--
+ compiler/rustc_middle/src/middle/resolve.rs   |  12 +-
  compiler/rustc_middle/src/queries.rs          |  13 +-
  compiler/rustc_middle/src/thir.rs             |   4 +
- compiler/rustc_middle/src/traits/mod.rs       |   7 +
- compiler/rustc_middle/src/ty/mod.rs           |  32 ++
+ compiler/rustc_middle/src/traits/mod.rs       |  13 +-
+ compiler/rustc_middle/src/ty/mod.rs           |  24 ++
  compiler/rustc_mir_build/src/builder/mod.rs   |   2 +-
  compiler/rustc_mir_build/src/thir/cx/mod.rs   |  12 +
  .../src/thir/pattern/const_to_pat.rs          |  40 ++-
- compiler/rustc_resolve/src/lib.rs             |  81 ++++-
+ compiler/rustc_resolve/src/lib.rs             |  75 +++-
  compiler/rustc_resolve/src/macros.rs          | 221 ++++++++++--
  .../rustc_ty_utils/src/structural_match.rs    |  48 ++-
  .../auxiliary/derive-observer-input.rs        |  57 +++
  ...l-dependencies-structural-pattern-input.rs |  17 +
  tests/ui-fulldeps/derive-observer.rs          | 339 ++++++++++++++++++
  ...ck-impl-dependencies-structural-pattern.rs | 167 +++++++++
- 20 files changed, 1052 insertions(+), 104 deletions(-)
+ 21 files changed, 1058 insertions(+), 110 deletions(-)
  create mode 100644 tests/ui-fulldeps/auxiliary/derive-observer-input.rs
  create mode 100644 tests/ui-fulldeps/auxiliary/typeck-impl-dependencies-structural-pattern-input.rs
  create mode 100644 tests/ui-fulldeps/derive-observer.rs
  create mode 100644 tests/ui-fulldeps/typeck-impl-dependencies-structural-pattern.rs
 
 diff --git a/compiler/rustc_builtin_macros/src/derive.rs b/compiler/rustc_builtin_macros/src/derive.rs
-index da85a8a76..c34004332 100644
+index cf9d0aef7..e01e99159 100644
 --- a/compiler/rustc_builtin_macros/src/derive.rs
 +++ b/compiler/rustc_builtin_macros/src/derive.rs
 @@ -5,6 +5,7 @@
@@ -42,12 +43,22 @@ index da85a8a76..c34004332 100644
  use rustc_span::{ErrorGuaranteed, Ident, Span, sym};
  
  use crate::cfg_eval::cfg_eval;
-@@ -49,25 +50,27 @@ fn expand(
+@@ -49,24 +50,28 @@ fn expand(
                  let mut resolutions = match &meta_item.kind {
                      MetaItemKind::List(list) => {
                          list.iter()
 -                            .filter_map(|meta_item_inner| match meta_item_inner {
--                                MetaItemInner::MetaItem(meta) => Some(meta),
+-                                MetaItemInner::MetaItem(meta) => {
+-                                    // Reject `#[derive(Debug = "value", Debug(abc))]`, but recover the
+-                                    // paths.
+-                                    report_path_args(sess, meta);
+-                                    Some(DeriveResolution {
+-                                        path: meta.path.clone(),
+-                                        item: dummy_annotatable(),
+-                                        exts: None,
+-                                        is_const: self.is_const,
+-                                    })
+-                                }
 +                            .enumerate()
 +                            .filter_map(|(source_index, meta_item_inner)| match meta_item_inner {
 +                                MetaItemInner::MetaItem(meta) => Some((source_index, meta)),
@@ -57,18 +68,10 @@ index da85a8a76..c34004332 100644
                                      None
                                  }
                              })
--                            .map(|meta| {
 +                            .map(|(source_index, meta)| {
-                                 // Reject `#[derive(Debug = "value", Debug(abc))]`, but recover the
-                                 // paths.
-                                 report_path_args(sess, meta);
--                                meta.path.clone()
--                            })
--                            .map(|path| DeriveResolution {
--                                path,
--                                item: dummy_annotatable(),
--                                exts: None,
--                                is_const: self.is_const,
++                                // Reject `#[derive(Debug = "value", Debug(abc))]`, but recover the
++                                // paths.
++                                report_path_args(sess, meta);
 +                                DeriveResolution {
 +                                    path: meta.path.clone(),
 +                                    item: dummy_annotatable(),
@@ -77,51 +80,61 @@ index da85a8a76..c34004332 100644
 +                                    child_expansion: LocalExpnId::fresh_empty(),
 +                                    source_index,
 +                                }
-                             })
++                            })
                              .collect()
                      }
+                     _ => vec![],
 diff --git a/compiler/rustc_builtin_macros/src/deriving/clone.rs b/compiler/rustc_builtin_macros/src/deriving/clone.rs
-index af3db65bd..881bbd3cb 100644
+index 5c2c3052d..ed7c2d114 100644
 --- a/compiler/rustc_builtin_macros/src/deriving/clone.rs
 +++ b/compiler/rustc_builtin_macros/src/deriving/clone.rs
-@@ -37,11 +37,10 @@ pub(crate) fn expand_deriving_clone(
-             ItemKind::Struct(_, Generics { params, .. }, _)
-             | ItemKind::Enum(_, Generics { params, .. }, _) => {
-                 let container_id = cx.current_expansion.id.expn_data().parent.expect_local();
--                let has_derive_copy = cx.resolver.has_derive_copy(container_id);
--                if has_derive_copy
--                    && !params
--                        .iter()
--                        .any(|param| matches!(param.kind, ast::GenericParamKind::Type { .. }))
-+                if !params
-+                    .iter()
-+                    .any(|param| matches!(param.kind, ast::GenericParamKind::Type { .. }))
-+                    && cx.resolver.derive_copy_affects_output(container_id, cx.current_expansion.id)
-                 {
-                     bounds = vec![];
-                     is_simple = true;
-diff --git a/compiler/rustc_builtin_macros/src/deriving/cmp/partial_ord.rs b/compiler/rustc_builtin_macros/src/deriving/cmp/partial_ord.rs
-index d66d14bb8..f96da83d2 100644
---- a/compiler/rustc_builtin_macros/src/deriving/cmp/partial_ord.rs
-+++ b/compiler/rustc_builtin_macros/src/deriving/cmp/partial_ord.rs
-@@ -43,10 +43,9 @@ pub(crate) fn expand_deriving_partial_ord(
-     };
+@@ -34,12 +34,9 @@ pub(crate) fn expand_deriving_clone(
+         ItemKind::Struct(_, Generics { params, .. }, _)
+         | ItemKind::Enum(_, Generics { params, .. }, _) => {
+             let container_id = cx.current_expansion.id.expn_data().parent.expect_local();
+-            let has_derive_copy = cx.resolver.has_derive_copy(container_id);
+             bounds = smallvec![];
+-            if has_derive_copy
+-                && !params
+-                    .iter()
+-                    .any(|param| matches!(param.kind, ast::GenericParamKind::Type { .. }))
++            if !params.iter().any(|param| matches!(param.kind, ast::GenericParamKind::Type { .. }))
++                && cx.resolver.derive_copy_affects_output(container_id, cx.current_expansion.id)
+             {
+                 is_simple = true;
+                 substructure = combine_substructure(|c, s, sub| cs_clone_simple(c, s, sub, false));
+diff --git a/compiler/rustc_builtin_macros/src/deriving/partial_ord.rs b/compiler/rustc_builtin_macros/src/deriving/partial_ord.rs
+index 4ce695a16..df8ad0f01 100644
+--- a/compiler/rustc_builtin_macros/src/deriving/partial_ord.rs
++++ b/compiler/rustc_builtin_macros/src/deriving/partial_ord.rs
+@@ -20,7 +20,6 @@ pub(crate) fn expand_deriving_partial_ord(
+     let discr_then_data = discr_data_order(item);
  
      let container_id = cx.current_expansion.id.expn_data().parent.expect_local();
 -    let has_derive_ord = cx.resolver.has_derive_ord(container_id);
-     let is_simple_candidate = |params: &ThinVec<ast::GenericParam>| -> bool {
--        has_derive_ord
--            && !params.iter().any(|param| matches!(param.kind, ast::GenericParamKind::Type { .. }))
-+        !params.iter().any(|param| matches!(param.kind, ast::GenericParamKind::Type { .. }))
-+            && cx.resolver.derive_ord_affects_output(container_id, cx.current_expansion.id)
-     };
- 
-     let default_substructure = combine_substructure(Box::new(|cx, span, substr| {
+     let default_substructure =
+         combine_substructure(|cx, span, substr| cs_partial_cmp(cx, span, substr, discr_then_data));
+     let simple_substructure = combine_substructure(|cx, span, _| {
+@@ -39,10 +38,10 @@ pub(crate) fn expand_deriving_partial_ord(
+         }
+         ItemKind::Struct(_, ast::Generics { params, .. }, _)
+         | ItemKind::Enum(_, ast::Generics { params, .. }, _)
+-            if has_derive_ord
+-                && !params
+-                    .iter()
+-                    .any(|param| matches!(param.kind, ast::GenericParamKind::Type { .. })) =>
++            if !params
++                .iter()
++                .any(|param| matches!(param.kind, ast::GenericParamKind::Type { .. }))
++                && cx.resolver.derive_ord_affects_output(container_id, cx.current_expansion.id) =>
+         {
+             true
+         }
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index aafbc9b68..90018db5a 100644
+index 905488855..8452b3f23 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
-@@ -120,7 +120,7 @@ pub(super) fn install() {}
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
  
  /// Incremented whenever the observer records consumed by rust-item-dependencies
  /// change incompatibly.
@@ -131,10 +144,10 @@ index aafbc9b68..90018db5a 100644
  /// Digest of the ordered patch queue used to build this compiler.
  ///
 diff --git a/compiler/rustc_expand/src/base.rs b/compiler/rustc_expand/src/base.rs
-index f43a124c8..888002fc2 100644
+index 0040570fb..bb6b0e935 100644
 --- a/compiler/rustc_expand/src/base.rs
 +++ b/compiler/rustc_expand/src/base.rs
-@@ -1028,6 +1028,10 @@ pub struct DeriveResolution {
+@@ -1027,6 +1027,10 @@ pub struct DeriveResolution {
      // is completed.
      pub exts: Option<Arc<SyntaxExtension>>,
      pub is_const: bool,
@@ -145,7 +158,7 @@ index f43a124c8..888002fc2 100644
  }
  
  pub trait ResolverExpand {
-@@ -1069,10 +1073,12 @@ fn record_macro_rule_usage(
+@@ -1068,10 +1072,12 @@ fn record_macro_rule_usage(
      fn check_unused_macros(&mut self);
  
      // Resolver interfaces for specific built-in macros.
@@ -163,7 +176,7 @@ index f43a124c8..888002fc2 100644
      fn resolve_derives(
          &mut self,
 diff --git a/compiler/rustc_expand/src/expand.rs b/compiler/rustc_expand/src/expand.rs
-index e0d1d7b95..09541ae3f 100644
+index 412d6b96e..e937c02e9 100644
 --- a/compiler/rustc_expand/src/expand.rs
 +++ b/compiler/rustc_expand/src/expand.rs
 @@ -394,6 +394,7 @@ pub enum InvocationKind {
@@ -258,11 +271,41 @@ index e0d1d7b95..09541ae3f 100644
                                  ..invoc
                              });
                          }
+diff --git a/compiler/rustc_middle/src/middle/resolve.rs b/compiler/rustc_middle/src/middle/resolve.rs
+index e18a383f4..eedbde7c5 100644
+--- a/compiler/rustc_middle/src/middle/resolve.rs
++++ b/compiler/rustc_middle/src/middle/resolve.rs
+@@ -18,8 +18,8 @@
+ 
+ use crate::middle::privacy::EffectiveVisibilities;
+ use crate::ty::{
+-    ExternPreludePathActivation, ExternalCrateLoad, MacroInvocationOrigin, MacroRuleDefinition,
+-    Visibility,
++    DeriveHelperUse, DeriveObservationWitness, DeriveOutputInfluence, ExternPreludePathActivation,
++    ExternalCrateLoad, MacroInvocationOrigin, MacroRuleDefinition, Visibility,
+ };
+ 
+ /// The result of resolving a path before lowering to HIR,
+@@ -186,6 +186,14 @@ pub struct ResolverGlobalCtxt {
+     pub resolved_import_uses: Vec<ResolvedImportUse>,
+     /// Macro invocations after their path and expansion data have been finalized.
+     pub macro_invocation_origins: UnordMap<ExpnId, MacroInvocationOrigin>,
++    /// Built-in derive output choices that depended on another derive element being present.
++    pub derive_output_influences: UnordSet<DeriveOutputInfluence>,
++    /// Final derive-helper resolutions, keyed by the written use and selected provider.
++    pub derive_helper_uses: UnordSet<DeriveHelperUse>,
++    /// Completeness witnesses for every finalized outer `derive` expansion.
++    pub derive_observation_witnesses: UnordMap<ExpnId, DeriveObservationWitness>,
++    /// Whether every finalized derive observation could be attributed to an outer expansion.
++    pub derive_observations_complete: bool,
+     /// Ordered, complete source ranges of the rules in each local `macro_rules!` definition.
+     ///
+     /// The vector index is the rule index reported by `selected_macro_rule`.
 diff --git a/compiler/rustc_middle/src/queries.rs b/compiler/rustc_middle/src/queries.rs
-index a13ea7d99..68dbc3804 100644
+index 72cb2f977..dfdee2e5e 100644
 --- a/compiler/rustc_middle/src/queries.rs
 +++ b/compiler/rustc_middle/src/queries.rs
-@@ -114,8 +114,8 @@
+@@ -116,8 +116,8 @@
      CodegenSelectionProof, CodegenSelectionProofError, CodegenVtableMethodWitness,
      CodegenVtableMethodWitnessError, DynCompatibilityViolation, EvaluationImplDependencies,
      EvaluationResult, ImplSource, ObligationCause, OverflowError, RpititImplDependencies,
@@ -273,7 +316,7 @@ index a13ea7d99..68dbc3804 100644
  };
  use crate::ty::fast_reject::SimplifiedType;
  use crate::ty::layout::ValidityRequirement;
-@@ -1767,6 +1767,15 @@
+@@ -1798,6 +1798,15 @@ fn describe_as_module(def_id: impl Into<LocalDefId>, tcx: TyCtxt<'_>) -> String
          }
      }
  
@@ -290,7 +333,7 @@ index a13ea7d99..68dbc3804 100644
      /// those types require drop. If the ADT is known to always need drop
      /// then `Err(AlwaysRequiresDrop)` is returned.
 diff --git a/compiler/rustc_middle/src/thir.rs b/compiler/rustc_middle/src/thir.rs
-index 8e7d3d0d9..9915e5fb3 100644
+index 69d518bf8..cbf6e926f 100644
 --- a/compiler/rustc_middle/src/thir.rs
 +++ b/compiler/rustc_middle/src/thir.rs
 @@ -32,6 +32,7 @@
@@ -319,10 +362,23 @@ index 8e7d3d0d9..9915e5fb3 100644
                          $name: IndexVec::new(),
                      )*
 diff --git a/compiler/rustc_middle/src/traits/mod.rs b/compiler/rustc_middle/src/traits/mod.rs
-index 6c890eceb..b55a3d126 100644
+index 27a87a9fa..7040cfa67 100644
 --- a/compiler/rustc_middle/src/traits/mod.rs
 +++ b/compiler/rustc_middle/src/traits/mod.rs
-@@ -1237,3 +1237,10 @@ pub struct EvaluationImplDependencies<'tcx> {
+@@ -1100,9 +1100,9 @@ pub struct CodegenProjectionTrace<'tcx> {
+ #[derive(Clone, Debug, PartialEq, Eq, StableHash)]
+ #[derive(TypeVisitable, TypeFoldable)]
+ pub enum CodegenProjectionSource<'tcx> {
+-    ParamEnv(ty::PolyProjectionPredicate<'tcx>),
+-    TraitDef(ty::PolyProjectionPredicate<'tcx>),
+-    Object(ty::PolyProjectionPredicate<'tcx>),
++    ParamEnv(ty::PolyProjectionClause<'tcx>),
++    TraitDef(ty::PolyProjectionClause<'tcx>),
++    Object(ty::PolyProjectionClause<'tcx>),
+     Selected(ImplSource<'tcx, ()>),
+     /// No applicable projection candidate exists. The solver keeps the input alias rigid and
+     /// creates no nested obligations.
+@@ -1241,3 +1241,10 @@ pub struct EvaluationImplDependencies<'tcx> {
      pub result: Result<EvaluationResult, OverflowError>,
      pub dependencies: Result<&'tcx [TypeckImplDependency], TypeckImplDependenciesError>,
  }
@@ -334,25 +390,10 @@ index 6c890eceb..b55a3d126 100644
 +    pub dependencies: Result<&'tcx [TypeckImplDependency], TypeckImplDependenciesError>,
 +}
 diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
-index 13c09c12f..2563b0408 100644
+index dd39f0b38..0555db2d7 100644
 --- a/compiler/rustc_middle/src/ty/mod.rs
 +++ b/compiler/rustc_middle/src/ty/mod.rs
-@@ -196,6 +196,14 @@ pub struct ResolverGlobalCtxt {
-     pub resolved_import_uses: Vec<ResolvedImportUse>,
-     /// Macro invocations after their path and expansion data have been finalized.
-     pub macro_invocation_origins: UnordMap<ExpnId, MacroInvocationOrigin>,
-+    /// Built-in derive output choices that depended on another derive element being present.
-+    pub derive_output_influences: UnordSet<DeriveOutputInfluence>,
-+    /// Final derive-helper resolutions, keyed by the written use and selected provider.
-+    pub derive_helper_uses: UnordSet<DeriveHelperUse>,
-+    /// Completeness witnesses for every finalized outer `derive` expansion.
-+    pub derive_observation_witnesses: UnordMap<ExpnId, DeriveObservationWitness>,
-+    /// Whether every finalized derive observation could be attributed to an outer expansion.
-+    pub derive_observations_complete: bool,
-     /// Ordered, complete source ranges of the rules in each local `macro_rules!` definition.
-     ///
-     /// The vector index is the rule index reported by `selected_macro_rule`.
-@@ -372,6 +380,8 @@ pub struct MacroInvocationOrigin {
+@@ -307,6 +307,8 @@ pub struct MacroInvocationOrigin {
      pub target_span: Option<Span>,
      pub fragment_kind: MacroInvocationFragmentKind,
      pub implementation_kind: MacroImplementationKind,
@@ -361,7 +402,7 @@ index 13c09c12f..2563b0408 100644
      /// Exact local declarative macro rule selected by this invocation.
      ///
      /// This is `None` for macros other than local `macro_rules!` definitions.
-@@ -380,6 +390,28 @@ pub struct MacroInvocationOrigin {
+@@ -315,6 +317,28 @@ pub struct MacroInvocationOrigin {
      pub resolved_import_uses: Vec<MacroResolvedImportUse>,
  }
  
@@ -391,10 +432,10 @@ index 13c09c12f..2563b0408 100644
  pub struct MacroRuleSelection {
      pub definition: LocalDefId,
 diff --git a/compiler/rustc_mir_build/src/builder/mod.rs b/compiler/rustc_mir_build/src/builder/mod.rs
-index ec94e5284..c52f555c8 100644
+index 83a758ee1..9f4b62c5d 100644
 --- a/compiler/rustc_mir_build/src/builder/mod.rs
 +++ b/compiler/rustc_mir_build/src/builder/mod.rs
-@@ -821,7 +821,7 @@ fn new(
+@@ -833,7 +833,7 @@ fn new(
              var_debug_info: vec![],
              lint_level_roots_cache: GrowableBitSet::new_empty(),
              coverage_info: coverageinfo::CoverageInfoBuilder::new_if_enabled(tcx, def),
@@ -404,18 +445,18 @@ index ec94e5284..c52f555c8 100644
  
          assert_eq!(builder.cfg.start_new_block(), START_BLOCK);
 diff --git a/compiler/rustc_mir_build/src/thir/cx/mod.rs b/compiler/rustc_mir_build/src/thir/cx/mod.rs
-index aad87a99c..51f1b118c 100644
+index 28d10eeca..e690dc881 100644
 --- a/compiler/rustc_mir_build/src/thir/cx/mod.rs
 +++ b/compiler/rustc_mir_build/src/thir/cx/mod.rs
-@@ -10,6 +10,7 @@
+@@ -9,6 +9,7 @@
+ use rustc_hir::def_id::{DefId, LocalDefId};
  use rustc_hir::{self as hir, HirId, find_attr};
- use rustc_middle::bug;
  use rustc_middle::thir::*;
 +use rustc_middle::traits::{TypeckImplDependenciesError, TypeckImplDependency};
  use rustc_middle::ty::{self, TyCtxt};
+ use rustc_span::bug;
  
- /// Query implementation for [`TyCtxt::thir_body`].
-@@ -67,6 +68,17 @@ pub(crate) struct ThirBuildCx<'tcx> {
+@@ -74,6 +75,17 @@ pub(crate) struct ThirBuildCx<'tcx> {
  }
  
  impl<'tcx> ThirBuildCx<'tcx> {
@@ -434,17 +475,17 @@ index aad87a99c..51f1b118c 100644
          let typeck_results = tcx.typeck(def);
          let hir_id = tcx.local_def_id_to_hir_id(def);
 diff --git a/compiler/rustc_mir_build/src/thir/pattern/const_to_pat.rs b/compiler/rustc_mir_build/src/thir/pattern/const_to_pat.rs
-index 0230840ef..49d97bf39 100644
+index 0a040b7e7..3ebc86f9c 100644
 --- a/compiler/rustc_mir_build/src/thir/pattern/const_to_pat.rs
 +++ b/compiler/rustc_mir_build/src/thir/pattern/const_to_pat.rs
-@@ -13,6 +13,7 @@
+@@ -12,6 +12,7 @@
+ use rustc_infer::traits::Obligation;
  use rustc_middle::mir::interpret::ErrorHandled;
- use rustc_middle::span_bug;
  use rustc_middle::thir::{FieldPat, Pat, PatKind};
 +use rustc_middle::traits::{TypeckImplDependenciesError, TypeckImplDependency};
+ use rustc_middle::ty::consts::ConstExt;
  use rustc_middle::ty::{
      self, Ty, TyCtxt, TypeSuperVisitable, TypeVisitableExt, TypeVisitor, Unnormalized,
- };
 @@ -41,7 +42,7 @@ impl<'tcx, 'ptcx> PatCtxt<'tcx, 'ptcx> {
      /// so we have to carry one ourselves.
      #[instrument(level = "debug", skip(self), ret)]
@@ -511,7 +552,7 @@ index 0230840ef..49d97bf39 100644
      }
  
      /// We errored. Signal that in the pattern, so that follow up errors can be silenced.
-@@ -220,7 +244,7 @@ fn alias_to_pat(&mut self, alias_const: ty::AliasConst<'tcx>, ty: Ty<'tcx>) -> B
+@@ -230,7 +254,7 @@ fn alias_to_pat(&mut self, alias_const: ty::AliasConst<'tcx>, ty: Ty<'tcx>) -> B
      }
  
      fn lower_field_values_to_fieldpats(
@@ -520,7 +561,7 @@ index 0230840ef..49d97bf39 100644
          values: impl Iterator<Item = ty::Value<'tcx>>,
      ) -> Vec<FieldPat<'tcx>> {
          values
-@@ -234,7 +258,7 @@ fn lower_field_values_to_fieldpats(
+@@ -244,7 +268,7 @@ fn lower_field_values_to_fieldpats(
  
      // Recursive helper for `to_pat`; invoke that (instead of calling this directly).
      #[instrument(skip(self), level = "debug")]
@@ -530,12 +571,12 @@ index 0230840ef..49d97bf39 100644
          let tcx = self.tcx;
          let ty::Value { ty, valtree } = value;
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index 01be580dc..49e9dcd03 100644
+index e6a4cc848..00743ec6a 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
-@@ -44,7 +44,9 @@
-     GenericArg, GenericArgs, Generics, NodeId, Path, attr,
+@@ -45,7 +45,9 @@
  };
+ use rustc_attr_ir::{StrippedCfgItem, find_attr};
  use rustc_crate_store::CrateDepKind;
 -use rustc_data_structures::fx::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet, default};
 +use rustc_data_structures::fx::{
@@ -543,24 +584,18 @@ index 01be580dc..49e9dcd03 100644
 +};
  use rustc_data_structures::intern::Interned;
  use rustc_data_structures::steal::Steal;
- use rustc_data_structures::sync::{FreezeReadGuard, FreezeWriteGuard, WorkerLocal};
-@@ -66,10 +68,11 @@
- use rustc_middle::middle::privacy::EffectiveVisibilities;
+ use rustc_data_structures::sync::{FreezeReadGuard, FreezeWriteGuard, Lock, RwLock, WorkerLocal};
+@@ -69,7 +71,8 @@
+ };
  use rustc_middle::query::Providers;
  use rustc_middle::ty::{
--    self, DelegationInfo, ExternPreludePathActivation, ExternalCrateLoad, MacroImportKind,
--    MacroImportStep, MacroInvocationOrigin, MacroResolvedImportUse, MainDefinition,
--    PerOwnerResolverData, RegisteredTools, ResolvedImportUse, ResolverAstLowering,
--    ResolverGlobalCtxt, TyCtxt, TyCtxtFeed, Visibility,
-+    self, DelegationInfo, DeriveHelperUse, DeriveObservationWitness, DeriveOutputInfluence,
-+    ExternPreludePathActivation, ExternalCrateLoad, MacroImportKind, MacroImportStep,
-+    MacroInvocationOrigin, MacroResolvedImportUse, MainDefinition, PerOwnerResolverData,
-+    RegisteredTools, ResolvedImportUse, ResolverAstLowering, ResolverGlobalCtxt, TyCtxt,
-+    TyCtxtFeed, Visibility,
+-    self, ExternPreludePathActivation, ExternalCrateLoad, MacroImportKind, MacroImportStep, MacroInvocationOrigin, MacroResolvedImportUse,
++    self, DeriveHelperUse, DeriveObservationWitness, DeriveOutputInfluence,
++    ExternPreludePathActivation, ExternalCrateLoad, MacroImportKind, MacroImportStep, MacroInvocationOrigin, MacroResolvedImportUse,
+     RegisteredTools, TyCtxt, TyCtxtFeed, Visibility,
  };
- use rustc_middle::{bug, span_bug};
- use rustc_session::config::CrateType;
-@@ -1314,11 +1317,17 @@ fn span(&self) -> Span {
+ use rustc_span::def_id::{LocalModId, ModId};
+@@ -1335,11 +1338,17 @@ fn span(&self) -> Span {
  
  struct DeriveData {
      resolutions: Vec<DeriveResolution>,
@@ -583,7 +618,7 @@ index 01be580dc..49e9dcd03 100644
  }
  
  pub struct ResolverOutputs<'tcx> {
-@@ -1380,6 +1389,30 @@ pub struct Resolver<'ra, 'tcx> {
+@@ -1401,6 +1410,30 @@ pub struct Resolver<'ra, 'tcx> {
      /// Exact source origins for successfully resolved macro invocations.
      macro_invocation_origins: UnordMap<ExpnId, MacroInvocationOrigin> = Default::default(),
  
@@ -614,7 +649,7 @@ index 01be580dc..49e9dcd03 100644
      /// Ordered rule spans for every successfully compiled local `macro_rules!` definition.
      macro_rules_definitions: UnordMap<LocalDefId, Vec<ty::MacroRuleDefinition>> = Default::default(),
  
-@@ -1468,6 +1501,7 @@ pub struct Resolver<'ra, 'tcx> {
+@@ -1489,6 +1522,7 @@ pub struct Resolver<'ra, 'tcx> {
              Option<Decl<'ra>>,
              Option<Span>,
              Option<LocalExpnId>,
@@ -622,7 +657,7 @@ index 01be580dc..49e9dcd03 100644
          )>,
      >,
      multi_segment_macro_resolutions: CmRefCell<
-@@ -1485,8 +1519,8 @@ pub struct Resolver<'ra, 'tcx> {
+@@ -1506,8 +1540,8 @@ pub struct Resolver<'ra, 'tcx> {
      /// `derive(Copy)` marks items they are applied to so they are treated specially later.
      /// Derive macros cannot modify the item themselves and have to store the markers in the global
      /// context, so they attach the markers to derive container IDs using this resolver table.
@@ -633,7 +668,7 @@ index 01be580dc..49e9dcd03 100644
      /// Parent scopes in which the macros were invoked.
      /// FIXME: `derives` are missing in these parent scopes and need to be taken from elsewhere.
      invocation_parent_scopes: FxHashMap<LocalExpnId, ParentScope<'ra>> = default::fx_hash_map(),
-@@ -1976,6 +2010,22 @@ fn feed_visibility(&mut self, feed: TyCtxtFeed<'tcx, LocalDefId>, vis: Visibilit
+@@ -2011,6 +2045,22 @@ fn feed_visibility(&mut self, feed: TyCtxtFeed<'tcx, LocalDefId>, vis: Visibilit
      }
  
      pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
@@ -656,7 +691,7 @@ index 01be580dc..49e9dcd03 100644
          let proc_macros = self.proc_macros;
          let expn_that_defined = self.expn_that_defined;
          let extern_crate_map = self.extern_crate_map;
-@@ -1984,6 +2034,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
+@@ -2019,6 +2069,7 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
          let maybe_unused_trait_imports = self.maybe_unused_trait_imports;
          let resolved_import_uses = self.resolved_import_uses;
          let macro_invocation_origins = self.macro_invocation_origins;
@@ -664,7 +699,7 @@ index 01be580dc..49e9dcd03 100644
          let macro_rules_definitions = self.macro_rules_definitions;
          let glob_map = self.glob_map;
          let main_def = self.main_def;
-@@ -2018,6 +2069,10 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
+@@ -2054,6 +2105,10 @@ pub fn into_outputs(self) -> ResolverOutputs<'tcx> {
              maybe_unused_trait_imports,
              resolved_import_uses,
              macro_invocation_origins,
@@ -675,7 +710,7 @@ index 01be580dc..49e9dcd03 100644
              macro_rules_definitions,
              main_def,
              trait_impls: self.trait_impls,
-@@ -3144,7 +3199,7 @@ pub(crate) fn is_speculative(&self) -> bool {
+@@ -3187,7 +3242,7 @@ pub(crate) fn is_speculative(&self) -> bool {
      pub(crate) struct CmRefCell<T>(RefCell<T>);
  
      impl<T> CmRefCell<T> {
@@ -685,11 +720,11 @@ index 01be580dc..49e9dcd03 100644
          }
  
 diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
-index e034e6577..35083674d 100644
+index 59c094daf..d1d400ba0 100644
 --- a/compiler/rustc_resolve/src/macros.rs
 +++ b/compiler/rustc_resolve/src/macros.rs
-@@ -22,8 +22,8 @@
- use rustc_hir::{Attribute, StabilityLevel};
+@@ -25,8 +25,8 @@
+ };
  use rustc_middle::middle::stability;
  use rustc_middle::ty::{
 -    MacroImplementationKind, MacroInvocationFragmentKind, MacroInvocationOrigin,
@@ -703,10 +738,10 @@ index e034e6577..35083674d 100644
  use crate::hygiene::Macros20NormalizedSyntaxContext;
  use crate::imports::Import;
  use crate::{
--    BindingKey, CacheCell, CmResolver, Decl, DeclKind, DeriveData, Determinacy, Finalize, IdentKey,
+-    BindingKey, CmResolver, Decl, DeclKind, DeriveData, Determinacy, Finalize, IdentKey,
 -    InvocationParent, ModuleKind, ModuleOrUniformRoot, ParentScope, PathResult, Res,
 -    ResolutionError, Resolver, ScopeSet, Segment, Used,
-+    BindingKey, CacheCell, CmResolver, Decl, DeclKind, DeriveData, DeriveObservationState,
++    BindingKey, CmResolver, Decl, DeclKind, DeriveData, DeriveObservationState,
 +    Determinacy, Finalize, IdentKey, InvocationParent, ModuleKind, ModuleOrUniformRoot,
 +    ParentScope, PathResult, Res, ResolutionError, Resolver, ScopeSet, Segment, Used,
  };
@@ -990,7 +1025,7 @@ index e034e6577..35083674d 100644
              ));
  
              let res = binding.map(|binding| binding.res());
-@@ -1131,7 +1243,7 @@ pub(crate) fn finalize_macro_resolutions(&mut self, krate: &Crate) {
+@@ -1135,7 +1247,7 @@ pub(crate) fn finalize_macro_resolutions(&mut self, krate: &Crate) {
          }
  
          let macro_resolutions = self.single_segment_macro_resolutions.take(self);
@@ -999,7 +1034,7 @@ index e034e6577..35083674d 100644
              macro_resolutions
          {
              match self.cm_mut().resolve_ident_in_scope_set(
-@@ -1151,6 +1263,45 @@ pub(crate) fn finalize_macro_resolutions(&mut self, krate: &Crate) {
+@@ -1155,6 +1267,45 @@ pub(crate) fn finalize_macro_resolutions(&mut self, krate: &Crate) {
                          initial_binding.res()
                      });
                      let res = binding.res();
@@ -1046,11 +1081,11 @@ index e034e6577..35083674d 100644
                      check_consistency(self, &[seg], ident.span, kind, initial_res, res);
                      if res == Res::NonMacroAttr(NonMacroAttrKind::DeriveHelperCompat) {
 diff --git a/compiler/rustc_ty_utils/src/structural_match.rs b/compiler/rustc_ty_utils/src/structural_match.rs
-index 85d13cfda..07054ddaa 100644
+index 7dd596fa5..6f3e81454 100644
 --- a/compiler/rustc_ty_utils/src/structural_match.rs
 +++ b/compiler/rustc_ty_utils/src/structural_match.rs
 @@ -1,8 +1,15 @@
- use rustc_hir::attrs::lang_items::LangItem;
+ use rustc_attr_ir::lang_items::LangItem;
  use rustc_infer::infer::TyCtxtInferExt;
  use rustc_middle::query::Providers;
 -use rustc_middle::ty::{self, Ty, TyCtxt, TypingMode};
@@ -1544,7 +1579,7 @@ index 000000000..d7d792a3e
 +}
 diff --git a/tests/ui-fulldeps/typeck-impl-dependencies-structural-pattern.rs b/tests/ui-fulldeps/typeck-impl-dependencies-structural-pattern.rs
 new file mode 100644
-index 000000000..7fb644bef
+index 000000000..b8982d866
 --- /dev/null
 +++ b/tests/ui-fulldeps/typeck-impl-dependencies-structural-pattern.rs
 @@ -0,0 +1,167 @@
@@ -1597,7 +1632,7 @@ index 000000000..7fb644bef
 +        let wrapper = named_def(tcx, "Wrapper", DefKind::Struct);
 +        let non_structural = named_def(tcx, "NonStructural", DefKind::Struct);
 +        let pattern_owner = named_def(tcx, "structural_pattern", DefKind::Fn).expect_local();
-+        let expected = named_def(tcx, "EXPECTED", DefKind::Const { is_type_const: false });
++        let expected = named_def(tcx, "EXPECTED", DefKind::Const);
 +        let expected_ty = tcx.type_of(expected).instantiate_identity().skip_norm_wip();
 +        let non_structural_ty =
 +            tcx.type_of(non_structural).instantiate_identity().skip_norm_wip();

@@ -417,30 +417,14 @@ fn template_token_source_ranges(
 }
 
 #[cfg(rust_item_dependencies_patched)]
-type ClassifiedTemplate = (TemplateCandidate, WrittenUnitKind, Option<ByteRange>);
+pub(super) type ClassifiedTemplate = (TemplateCandidate, WrittenUnitKind, Option<ByteRange>);
 
 #[cfg(rust_item_dependencies_patched)]
 pub(super) fn classify_template_candidates(
     candidates: &BTreeSet<TemplateCandidate>,
-) -> Result<Vec<ClassifiedTemplate>, SourceError> {
-    let mut by_range = BTreeMap::<(SourceUnitId, ByteRange), bool>::new();
-    for candidate in candidates {
-        if by_range
-            .insert((candidate.rule, candidate.range), candidate.is_use)
-            .is_some()
-        {
-            return Err(SourceError::IncompleteDeclarativeMacroObservation);
-        }
-    }
-    let mut candidates = by_range
-        .into_iter()
-        .map(|((rule, range), is_use)| TemplateCandidate {
-            rule,
-            range,
-            is_use,
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|candidate| {
+) -> (Vec<ClassifiedTemplate>, BTreeSet<SourceUnitId>) {
+    let mut candidates = candidates.iter().copied().collect::<Vec<_>>();
+    candidates.sort_unstable_by_key(|candidate| {
         (
             candidate.rule,
             candidate.range.start,
@@ -448,23 +432,36 @@ pub(super) fn classify_template_candidates(
         )
     });
 
+    let mut layout = Vec::new();
+    let mut unsplittable = BTreeSet::new();
+    for rule in candidates.chunk_by(|left, right| left.rule == right.rule) {
+        if let Some(entries) = classify_rule_templates(rule) {
+            layout.extend(entries);
+        } else {
+            unsplittable.insert(rule[0].rule);
+        }
+    }
+    (layout, unsplittable)
+}
+
+#[cfg(rust_item_dependencies_patched)]
+fn classify_rule_templates(candidates: &[TemplateCandidate]) -> Option<Vec<ClassifiedTemplate>> {
     let mut parents = vec![None; candidates.len()];
     let mut stack = Vec::<usize>::new();
     for (index, candidate) in candidates.iter().enumerate() {
         while let Some(&ancestor) = stack.last() {
-            if candidates[ancestor].rule != candidate.rule
-                || candidates[ancestor].range.end <= candidate.range.start
-            {
+            if candidates[ancestor].range.end <= candidate.range.start {
                 stack.pop();
             } else {
                 break;
             }
         }
         if let Some(&parent) = stack.last() {
-            if candidates[parent].rule != candidate.rule
-                || !candidates[parent].range.contains(candidate.range)
-            {
-                return Err(SourceError::IncompleteDeclarativeMacroObservation);
+            let enclosing = candidates[parent].range;
+            if enclosing == candidate.range || !enclosing.contains(candidate.range) {
+                // Valid outputs may project onto partially overlapping text,
+                // e.g. an item beginning inside a repeated attribute.
+                return None;
             }
             parents[index] = Some(parent);
         }
@@ -520,26 +517,19 @@ pub(super) fn classify_template_candidates(
         };
     }
 
-    let mut layout = candidates
-        .iter()
-        .enumerate()
-        .filter_map(|(index, candidate)| {
-            kinds[index].map(|kind| {
-                (
-                    *candidate,
-                    kind,
-                    nearest_emitted_ancestor[index].map(|parent| candidates[parent].range),
-                )
+    Some(
+        candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(index, candidate)| {
+                kinds[index].map(|kind| {
+                    (
+                        *candidate,
+                        kind,
+                        nearest_emitted_ancestor[index].map(|parent| candidates[parent].range),
+                    )
+                })
             })
-        })
-        .collect::<Vec<_>>();
-    layout.sort_by_key(|(candidate, kind, _)| {
-        (
-            candidate.rule,
-            candidate.range.start,
-            std::cmp::Reverse(candidate.range.end),
-            kind.rank(),
-        )
-    });
-    Ok(layout)
+            .collect(),
+    )
 }

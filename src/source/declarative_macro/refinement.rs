@@ -30,8 +30,8 @@ use super::capture::{
 use super::repetition::{MatcherRepetitionDraft, PendingRepetitionFacts, matcher_repetitions};
 #[cfg(rust_item_dependencies_patched)]
 use super::template::{
-    TemplateCandidate, blocked_range_index, classify_template_candidates, range_index_contains,
-    template_candidates_for_expansion,
+    ClassifiedTemplate, TemplateCandidate, blocked_range_index, classify_template_candidates,
+    range_index_contains, template_candidates_for_expansion,
 };
 #[cfg(rust_item_dependencies_patched)]
 use super::validation::{repetition_key, validate_declarative_macro_source_facts};
@@ -64,7 +64,7 @@ pub(super) struct CompilerObservations<'tcx> {
     selected_rules: FxHashMap<ExpnId, Option<SourceUnitId>>,
     eligible: FxHashSet<ExpnId>,
     complete_rules: BTreeMap<SourceUnitId, bool>,
-    candidates: BTreeSet<TemplateCandidate>,
+    templates: Vec<ClassifiedTemplate>,
     capture_observations: FxHashMap<ExpnId, TemplateCaptureObservation>,
 }
 
@@ -225,13 +225,17 @@ impl<'tcx> CompilerObservations<'tcx> {
                     candidate.range,
                 )
         });
+        let (templates, unsplittable) = classify_template_candidates(&candidates);
+        for rule in unsplittable {
+            complete_rules.insert(rule, false);
+        }
 
         Ok(Self {
             ordered,
             selected_rules,
             eligible,
             complete_rules,
-            candidates,
+            templates,
             capture_observations,
         })
     }
@@ -266,10 +270,10 @@ impl RefinementDraft {
         let (mut pending, _) = pending_units(&inventory.units);
         let mut next_temporary =
             u32::try_from(pending.len()).map_err(|_| SourceError::SourceTooLarge)?;
-        let template_layout = classify_template_candidates(&observations.candidates)?;
+        let template_layout = &observations.templates;
         let mut templates = Vec::new();
         let mut template_units = BTreeMap::<(SourceUnitId, ByteRange), u32>::new();
-        for (candidate, _, _) in &template_layout {
+        for (candidate, _, _) in template_layout {
             let temporary_id = next_temporary;
             next_temporary = next_temporary
                 .checked_add(1)
@@ -281,7 +285,7 @@ impl RefinementDraft {
                 return Err(SourceError::IncompleteDeclarativeMacroObservation);
             }
         }
-        for (candidate, kind, parent_range) in &template_layout {
+        for (candidate, kind, parent_range) in template_layout {
             let temporary_id = template_units[&(candidate.rule, candidate.range)];
             let parent = if let Some(range) = parent_range {
                 *template_units
@@ -316,7 +320,7 @@ impl RefinementDraft {
         }
         let mut template_candidates_by_rule =
             BTreeMap::<SourceUnitId, Vec<(ByteRange, u32)>>::new();
-        for (candidate, _, _) in &template_layout {
+        for (candidate, _, _) in template_layout {
             template_candidates_by_rule
                 .entry(candidate.rule)
                 .or_default()
