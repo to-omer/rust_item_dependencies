@@ -1,0 +1,196 @@
+From 2511ec327d8a14ec8b7af4f142f5b3bd638f1f1c Mon Sep 17 00:00:00 2001
+From: rust-item-dependencies <rust-item-dependencies@invalid.example>
+Date: Sat, 12 Dec 2026 12:45:00 +0900
+Subject: [PATCH] rustc: observe repetition drivers and statement boundaries
+
+Record matcher repetition paths and transcriber cardinality even for
+sequences that emit no tokens. Include statement terminators in observed
+macro call ranges without consuming them or changing token capture.
+---
+diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
+index 7d84ed5ae..d1190d7f9 100644
+--- a/compiler/rustc_driver_impl/src/lib.rs
++++ b/compiler/rustc_driver_impl/src/lib.rs
+@@ -121,7 +121,7 @@ pub(super) fn install() {}
+ 
+ /// Incremented whenever the observer records consumed by rust-item-dependencies
+ /// change incompatibly.
+-pub const RUST_ITEM_DEPENDENCIES_PATCH_ABI: u32 = 25;
++pub const RUST_ITEM_DEPENDENCIES_PATCH_ABI: u32 = 26;
+ 
+ /// Digest of the ordered patch queue used to build this compiler.
+ ///
+diff --git a/compiler/rustc_expand/src/mbe/transcribe.rs b/compiler/rustc_expand/src/mbe/transcribe.rs
+index 29ff6218f..d1c68fbf1 100644
+--- a/compiler/rustc_expand/src/mbe/transcribe.rs
++++ b/compiler/rustc_expand/src/mbe/transcribe.rs
+@@ -442,6 +442,7 @@ fn new_sequence(
+ 
+ fn inventory_components(
+     tts: &[mbe::TokenTree],
++    metavars: Option<&FxHashMap<MacroRulesNormalizedIdent, MatcherMetavarProvenance>>,
+     component_ids: &mut FxHashMap<usize, usize>,
+     components: &mut Vec<MacroTranscriberComponent>,
+ ) {
+@@ -461,7 +462,30 @@ fn inventory_components(
+             mbe::TokenTree::Sequence(_, sequence) => sequence.source_span,
+             _ => tree.span(),
+         };
+-        components.push(MacroTranscriberComponent { kind, span, parent });
++        let matcher_repetitions = match tree {
++            mbe::TokenTree::MetaVar(_, name) => metavars
++                .and_then(|bindings| bindings.get(&MacroRulesNormalizedIdent::new(*name)))
++                .map(|binding| {
++                    binding
++                        .repetitions
++                        .iter()
++                        .map(|id| (id.input_stream, id.matcher_index))
++                        .collect()
++                })
++                .unwrap_or_default(),
++            _ => Box::default(),
++        };
++        let requires_iteration = matches!(
++            tree,
++            mbe::TokenTree::Sequence(_, seq) if seq.kleene.op == KleeneOp::OneOrMore
++        );
++        components.push(MacroTranscriberComponent {
++            kind,
++            span,
++            parent,
++            matcher_repetitions,
++            requires_iteration,
++        });
+         let children = match tree {
+             mbe::TokenTree::Delimited(_, _, delimited) => &delimited.tts,
+             mbe::TokenTree::Sequence(_, sequence) => &sequence.tts,
+@@ -708,7 +732,12 @@ pub(super) fn transcribe<'a>(
+     let mut component_ids = FxHashMap::default();
+     let mut components = Vec::new();
+     if matched.observation.is_some() {
+-        inventory_components(&src.tts, &mut component_ids, &mut components);
++        inventory_components(
++            &src.tts,
++            matched.metavar_repetitions.as_deref(),
++            &mut component_ids,
++            &mut components,
++        );
+     }
+     let matcher_index = matched.observation.as_deref().map(MatcherObservationIndex::new);
+     let mut tscx = TranscrCtx {
+@@ -2185,7 +2214,7 @@ fn component_inventory_does_not_recurse_with_tree_depth() {
+ 
+         let mut component_ids = FxHashMap::default();
+         let mut components = Vec::new();
+-        inventory_components(&trees, &mut component_ids, &mut components);
++        inventory_components(&trees, None, &mut component_ids, &mut components);
+         assert_eq!(components.len(), DEEP_TREE_DEPTH + 1);
+         assert_eq!(component_ids.len(), components.len());
+         assert_eq!(components[0].parent, None);
+diff --git a/compiler/rustc_middle/src/ty/mod.rs b/compiler/rustc_middle/src/ty/mod.rs
+index 028938745..5963e316d 100644
+--- a/compiler/rustc_middle/src/ty/mod.rs
++++ b/compiler/rustc_middle/src/ty/mod.rs
+@@ -345,11 +345,16 @@ pub enum MacroTranscriberComponentKind {
+ }
+ 
+ /// One syntactic component in a selected declarative macro transcriber.
+-#[derive(Clone, Copy, Debug, Eq, PartialEq, StableHash)]
++#[derive(Clone, Debug, Eq, PartialEq, StableHash)]
+ pub struct MacroTranscriberComponent {
+     pub kind: MacroTranscriberComponentKind,
+     pub span: Span,
+     pub parent: Option<usize>,
++    /// Enclosing matcher repetitions of a resolved metavariable, outermost first,
++    /// identified by (input stream, matcher index), even for an empty match.
++    pub matcher_repetitions: Box<[(u32, usize)]>,
++    /// A transcriber `+` requires an iteration even if its matcher permits none.
++    pub requires_iteration: bool,
+ }
+ 
+ #[derive(Clone, Debug, Eq, PartialEq, StableHash)]
+diff --git a/compiler/rustc_parse/src/parser/mod.rs b/compiler/rustc_parse/src/parser/mod.rs
+index 9f4d327d1..2e01149cd 100644
+--- a/compiler/rustc_parse/src/parser/mod.rs
++++ b/compiler/rustc_parse/src/parser/mod.rs
+@@ -335,15 +335,24 @@ pub(super) fn observed_macro_call_start(&self) -> Option<(u32, bool)> {
+     }
+ 
+     pub(super) fn record_observed_macro_call(&self, start: Option<(u32, bool)>) {
++        self.record_observed_macro_call_with_trailing(start, false);
++    }
++
++    pub(super) fn record_observed_macro_call_with_trailing(
++        &self,
++        start: Option<(u32, bool)>,
++        trailing: bool,
++    ) {
+         let Some(start) = start else { return };
+-        let end = self.observer_token_stream_pos();
++        let (position, complete) = self.observer_token_stream_pos();
++        let end = position + u32::from(trailing);
+         OBSERVED_NODE_RANGES.with(|scopes| {
+             if let Some(scope) = scopes.borrow_mut().last_mut() {
+                 let start_ordinal =
+                     if start.0 == scope.body_start { scope.full_start } else { start.0 };
+                 scope.macro_calls.push(rustc_ast::tokenstream::MacroParserSubrange {
+-                    range: ParserRange(start_ordinal..end.0),
+-                    complete: start.1 && end.1 && start_ordinal < end.0,
++                    range: ParserRange(start_ordinal..end),
++                    complete: start.1 && complete && start_ordinal < end,
+                 });
+             }
+         });
+diff --git a/compiler/rustc_parse/src/parser/stmt.rs b/compiler/rustc_parse/src/parser/stmt.rs
+index 9a8557822..3f2b022cc 100644
+--- a/compiler/rustc_parse/src/parser/stmt.rs
++++ b/compiler/rustc_parse/src/parser/stmt.rs
+@@ -145,7 +145,7 @@ pub fn parse_stmt_without_recovery(
+                 AttrWrapper::empty(),
+                 force_collect,
+                 |this, _empty_attrs| {
+-                    let stmt = this.parse_stmt_path_start(lo, attrs)?;
++                    let stmt = this.parse_stmt_path_start(lo, attrs, capture_semi)?;
+                     this.capture_observed_trailing_token(capture_semi && this.token == token::Semi);
+                     Ok((stmt, Trailing::No, UsePreAttrPos::Yes))
+                 },
+@@ -203,13 +203,19 @@ pub fn parse_stmt_without_recovery(
+         Ok(stmt)
+     }
+ 
+-    fn parse_stmt_path_start(&mut self, lo: Span, attrs: AttrWrapper) -> PResult<'a, Stmt> {
++    fn parse_stmt_path_start(
++        &mut self,
++        lo: Span,
++        attrs: AttrWrapper,
++        capture_semi: bool,
++    ) -> PResult<'a, Stmt> {
+         let stmt = self.collect_tokens(None, attrs, ForceCollect::No, |this, attrs| {
+             let observed_start = this.observed_macro_call_start();
+             let path = this.parse_path(PathStyle::Expr)?;
+ 
+             if this.eat(exp!(Bang)) {
+-                let stmt_mac = this.parse_stmt_mac(lo, attrs, path, observed_start)?;
++                let stmt_mac =
++                    this.parse_stmt_mac(lo, attrs, path, observed_start, capture_semi)?;
+                 return Ok((
+                     stmt_mac,
+                     Trailing::from(this.token == token::Semi),
+@@ -255,10 +261,16 @@ fn parse_stmt_mac(
+         attrs: AttrVec,
+         path: ast::Path,
+         observed_start: Option<(u32, bool)>,
++        capture_semi: bool,
+     ) -> PResult<'a, Stmt> {
+         let args = self.parse_delim_args()?;
+         let hi = self.prev_token.span;
+-        self.record_observed_macro_call(observed_start);
++        // The trailing semicolon belongs to this statement, but is consumed later by
++        // parse_full_stmt_with_force. Include it only in the observer's child range.
++        self.record_observed_macro_call_with_trailing(
++            observed_start,
++            capture_semi && self.token == token::Semi,
++        );
+ 
+         let style = match args.delim {
+             Delimiter::Brace => MacStmtStyle::Braces,

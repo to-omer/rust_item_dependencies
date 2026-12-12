@@ -462,6 +462,10 @@ pub enum DependencyKind {
     ExpansionSemanticParent,
     ExpansionSourceCallParent,
     MacroDefinition,
+    MacroResolution {
+        owner: DefinitionId,
+        kind: DefinitionDependencyKind,
+    },
     ExpansionUse,
     GeneratedBy,
     SelectionProof {
@@ -646,6 +650,8 @@ impl DependencyGraph {
         for edge in definition_edges(&definitions).chain(edges) {
             if !valid_node(edge.from, &definitions, &expansions, &proofs, &mono_nodes)
                 || !valid_node(edge.to, &definitions, &expansions, &proofs, &mono_nodes)
+                || matches!(edge.kind, DependencyKind::MacroResolution { owner, .. }
+                    if owner.0 as usize >= definitions.definitions.len())
                 || !valid_edge_shape(edge.from, edge.to, &edge.kind)
                 || edge.sites.is_empty() && !structural_relation(&edge.kind)
             {
@@ -1917,6 +1923,14 @@ fn valid_edge_shape(from: GraphNode, to: GraphNode, kind: &DependencyKind) -> bo
         DependencyKind::MacroDefinition => {
             matches!(from, GraphNode::Expansion(_)) && definition(to)
         }
+        DependencyKind::MacroResolution { kind, .. } => {
+            matches!(from, GraphNode::Expansion(_))
+                && definition(to)
+                && matches!(
+                    kind,
+                    DefinitionDependencyKind::MacroPath | DefinitionDependencyKind::ImportLeaf
+                )
+        }
         DependencyKind::ExpansionUse | DependencyKind::GeneratedBy => {
             matches!(from, GraphNode::Definition(_)) && matches!(to, GraphNode::Expansion(_))
         }
@@ -2254,6 +2268,7 @@ mod tests {
                 key: main_key.clone(),
                 kind: DefinitionKind::Function,
                 parent: None,
+                generated_owner: None,
                 origin: DefinitionOrigin::Written {
                     unit: SourceUnitId(0),
                     unit_range: main_range,
@@ -2497,6 +2512,7 @@ mod tests {
                 }]),
                 kind,
                 parent: None,
+                generated_owner: None,
                 origin: DefinitionOrigin::Written {
                     unit: SourceUnitId(id),
                     unit_range: anchor,

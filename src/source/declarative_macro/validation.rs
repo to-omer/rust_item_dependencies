@@ -24,7 +24,13 @@ pub(crate) fn validate_declarative_macro_source_facts(
     validate_refined_rule_links(units, macro_rules, templates, capture_slots, repetitions)?;
     validate_templates(units, templates, capture_slots, &census.template_units)?;
     validate_capture_slots(original, units, macro_rules, templates, capture_slots)?;
-    validate_repetitions(original, units, repetitions, &census.matcher_units)
+    validate_repetitions(
+        original,
+        units,
+        templates,
+        repetitions,
+        &census.matcher_units,
+    )
 }
 
 pub(in crate::source) fn declarative_unit_kinds(
@@ -214,6 +220,23 @@ pub(super) fn validate_templates(
         }
     }
 
+    for facts in templates {
+        let range = units[facts.unit.0 as usize].full_range;
+        for choices in &facts.repetition_drivers {
+            let mut seen = BTreeSet::new();
+            if choices.is_empty()
+                || choices.iter().any(|&driver| {
+                    !actual.contains(&driver)
+                        || driver == facts.unit
+                        || !seen.insert(driver)
+                        || macro_rule_ancestors[driver.0 as usize] != Some(facts.rule)
+                        || !range.contains(units[driver.0 as usize].full_range)
+                })
+            {
+                return Err(SourceError::InvalidInventory);
+            }
+        }
+    }
     let capture_units = capture_slots
         .iter()
         .map(|slot| slot.unit)
@@ -447,6 +470,7 @@ pub(super) fn capture_slot_unit_shape(source: &str, range: ByteRange) -> bool {
 pub(super) fn validate_repetitions(
     original: &str,
     units: &[WrittenUnit],
+    templates: &[MacroTemplateSourceFacts],
     repetitions: &[MacroRepetitionSourceFacts],
     expected_matcher_elements: &BTreeSet<SourceUnitId>,
 ) -> Result<(), SourceError> {
@@ -557,14 +581,7 @@ pub(super) fn validate_repetitions(
                 return Err(SourceError::InvalidInventory);
             }
             previous = Some(element.full_range);
-            element_owners.insert(
-                element.id,
-                (
-                    repetition.invocation,
-                    repetition.rule,
-                    repetition.repetition_path.as_slice(),
-                ),
-            );
+            element_owners.insert(element.id, (repetition, index));
 
             let separator = element_facts.separator_after;
             let has_following = index + 1 < repetition.elements.len();
@@ -627,13 +644,12 @@ pub(super) fn validate_repetitions(
         if repetition.parent == repetition.invocation {
             continue;
         }
-        let Some((parent_invocation, parent_rule, parent_path)) =
-            element_owners.get(&repetition.parent)
-        else {
+        let Some((parent, _)) = element_owners.get(&repetition.parent) else {
             return Err(SourceError::InvalidInventory);
         };
-        if *parent_invocation != repetition.invocation
-            || *parent_rule != repetition.rule
+        let parent_path = &parent.repetition_path;
+        if parent.invocation != repetition.invocation
+            || parent.rule != repetition.rule
             || parent_path.len() + 1 != repetition.repetition_path.len()
             || repetition.repetition_path[..parent_path.len()] != parent_path[..]
         {
@@ -641,6 +657,31 @@ pub(super) fn validate_repetitions(
         }
     }
 
+    // A pair must belong to different matchers at the same iteration
+    // position, including every enclosing iteration of the same invocation.
+    for template in templates {
+        for &(mut left, mut right) in &template.paired_inputs {
+            if left == right {
+                return Err(SourceError::InvalidInventory);
+            }
+            while left != right {
+                let (Some((a, i)), Some((b, j))) =
+                    (element_owners.get(&left), element_owners.get(&right))
+                else {
+                    return Err(SourceError::InvalidInventory);
+                };
+                if a.rule != template.rule
+                    || b.rule != template.rule
+                    || a.invocation != b.invocation
+                    || a.repetition_path == b.repetition_path
+                    || i != j
+                {
+                    return Err(SourceError::InvalidInventory);
+                }
+                (left, right) = (a.parent, b.parent);
+            }
+        }
+    }
     sequence_inputs.sort_by_key(|(invocation, parent, _, range)| {
         (*invocation, *parent, range.start, range.end)
     });

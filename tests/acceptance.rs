@@ -585,6 +585,305 @@ fn inlined_associated_selections_preserve_selected_overrides() {
 
 #[cfg(rust_item_dependencies_patched)]
 #[test]
+fn trait_and_macro_dependencies_survive_optimized_reduction() {
+    let options = CompilationOptions::new().with_optimization_level(OptimizationLevel::O3);
+    let analyzer = Analyzer::new_with_options(options.clone()).unwrap();
+    let target = host_target();
+    let cases = [
+        (
+            "anonymous_associated_types",
+            include_str!("fixtures/retention/anonymous_associated_types.input.rs"),
+            &["fn needed", "fn read", "methods!();", "declaration!();"][..],
+            &["fn unused_required", "fn unused_async"][..],
+            &b"42 42\n"[..],
+        ),
+        (
+            "shared_reborrow",
+            include_str!("fixtures/retention/shared_reborrow.input.rs"),
+            &[
+                "Mul<&Wrapper<T>>",
+                "impl Deref for Borrowed",
+                "value(&wrapped)",
+            ][..],
+            &["Mul<Wrapper<T>>", "99"][..],
+            &b"42 7\n"[..],
+        ),
+        (
+            "macro_optional_capture",
+            include_str!("fixtures/retention/macro_optional_capture.input.rs"),
+            &[
+                "implement!(u32 => read",
+                "#[inline]",
+                "u32::scan()",
+                "pub(crate) use value as read_value;",
+                "use scanning::read_value as scan_value;",
+                "scan_value!($read)",
+            ][..],
+            &["enum Kind", "u8 => read", "i32 => read", "(@convert"][..],
+            &b"42\n"[..],
+        ),
+    ];
+    for (name, source, retained, removed, stdout) in cases {
+        let original = input(source, &target);
+        let reduction = analyzer
+            .reduce(&original)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let reduced = original.with_source(reduction.reduced_source());
+        for text in retained {
+            assert!(reduced.source.contains(text), "{name}: {text}");
+        }
+        for text in removed {
+            assert!(!reduced.source.contains(text), "{name}: {text}");
+        }
+        assert_eq!(analyzer.reduce(&reduced).unwrap(), reduction, "{name}");
+
+        let before = compile_and_run(&original, &options, &format!("{name}_original"));
+        let after = compile_and_run(&reduced, &options, &format!("{name}_reduced"));
+        assert!(before.status.success(), "{name}: {before:?}");
+        assert_eq!(before.stdout, stdout, "{name}");
+        assert_eq!(after.status, before.status, "{name}");
+        assert_eq!(after.stdout, before.stdout, "{name}");
+        assert_eq!(after.stderr, before.stderr, "{name}");
+    }
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
+fn statement_repetitions_keep_only_the_drivers_they_need() {
+    let options = CompilationOptions::new().with_optimization_level(OptimizationLevel::O3);
+    let analyzer = Analyzer::new_with_options(options.clone()).unwrap();
+    let target = host_target();
+    let cases = [
+        (
+            "optional",
+            "$($var:ident)?",
+            "$($var!();)?",
+            "leaf",
+            "emit!();",
+            "macro_rules! leaf",
+            "",
+        ),
+        (
+            "star",
+            "$($var:ident)*",
+            "$($var!();)*",
+            "leaf",
+            "emit!();",
+            "$var!()",
+            "",
+        ),
+        (
+            "plus",
+            "$($var:ident)+",
+            "$($var!();)+",
+            "leaf",
+            "emit!(leaf);",
+            "$var!()",
+            "",
+        ),
+        (
+            "zero",
+            "$($var:ident)?",
+            "$($var!(); println!(\"never\");)?",
+            "",
+            "emit!();",
+            "never",
+            "",
+        ),
+        (
+            "sibling",
+            "$($var:ident)?",
+            "$($var!(); println!(\"kept\");)?",
+            "leaf",
+            "$var!();",
+            "fn generated",
+            "kept\n",
+        ),
+        (
+            "needed",
+            "$($var:ident)?",
+            "$($var!(); generated();)?",
+            "leaf",
+            "fn generated",
+            "fn unrelated",
+            "called\n",
+        ),
+        (
+            "other_use",
+            "$($var:ident)?",
+            "$($var!(); println!(\"{}\", stringify!($var));)?",
+            "leaf",
+            "stringify!($var)",
+            "$var!()",
+            "leaf\n",
+        ),
+        (
+            "fixed",
+            "$fixed:literal; $($var:ident)?",
+            "$($var!(); println!(\"{}\", $fixed);)?",
+            "42; leaf",
+            "$var!();",
+            "fn generated",
+            "42\n",
+        ),
+        (
+            "nested",
+            "$([$($var:ident)*])*",
+            "$($($var!();)+ println!(\"kept\");)*",
+            "[leaf]",
+            "[leaf]",
+            "fn generated",
+            "kept\n",
+        ),
+        (
+            "parallel",
+            "$($var:ident)*; $($other:literal)*",
+            "$($var!(); println!(\"{}\", $other);)*",
+            "leaf; 7",
+            "$var!();",
+            "fn generated",
+            "7\n",
+        ),
+        (
+            "same_sequence",
+            "$($var:ident $other:literal)*",
+            "$($var!(); println!(\"{}\", $other);)*",
+            "leaf 7",
+            "$other",
+            "$var!()",
+            "7\n",
+        ),
+        (
+            "outer_semi",
+            "$($var:ident)?",
+            "$($var!())?; println!(\"kept\");",
+            "leaf",
+            "println!(\"kept\")",
+            "fn unrelated",
+            "kept\n",
+        ),
+        (
+            "separator",
+            "$($var:ident)*",
+            "$($var!());*; println!(\"kept\");",
+            "leaf",
+            "println!(\"kept\")",
+            "fn unrelated",
+            "kept\n",
+        ),
+    ];
+    for (name, matcher, body, args, keep, remove, expected) in cases {
+        let source = format!(
+            "macro_rules! leaf {{ () => {{ #[inline] fn generated() {{ println!(\"called\"); }} }} }}\n\
+             macro_rules! emit {{ ({matcher}) => {{ fn run() {{ {body} }} }} }}\n\
+             emit!({args});\nfn unrelated() {{}}\nfn main() {{ run(); }}\n"
+        );
+        let original = input(&source, &target);
+        assert!(source.contains(remove), "{name}");
+        let reduction = analyzer
+            .reduce(&original)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let reduced = original.with_source(reduction.reduced_source());
+        assert!(reduced.source.contains(keep), "{name}: {}", reduced.source);
+        assert!(
+            !reduced.source.contains(remove),
+            "{name}: {}",
+            reduced.source
+        );
+        assert_eq!(analyzer.reduce(&reduced).unwrap(), reduction, "{name}");
+        let before = compile_and_run(&original, &options, &format!("repeat_{name}_original"));
+        let after = compile_and_run(&reduced, &options, &format!("repeat_{name}_reduced"));
+        assert!(before.status.success(), "{name}: {before:?}");
+        assert_eq!(before.stdout, expected.as_bytes(), "{name}");
+        assert_eq!(after, before, "{name}");
+    }
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
+fn deleting_a_partial_macro_call_must_not_turn_its_argument_into_an_expression() {
+    let source = r#"
+macro_rules! ignore { ($expr:expr) => {} }
+macro_rules! emit { ($($var:ident)?) => {fn run(){ probe(); $($var)?!(probe()); }} }
+emit!(ignore);
+fn probe() -> bool { println!("called"); true }
+fn unused() {}
+fn main() { run(); }
+"#;
+    let original = input(source, &host_target());
+    let analyzer = Analyzer::new().unwrap();
+    let reduction = analyzer.reduce(&original).unwrap();
+    let reduced = original.with_source(reduction.reduced_source());
+    assert!(!reduced.source.contains("fn unused"));
+    assert_eq!(analyzer.reduce(&reduced).unwrap(), reduction);
+    let options = CompilationOptions::default();
+    let before = compile_and_run(&original, &options, "partial_macro_original");
+    let after = compile_and_run(&reduced, &options, "partial_macro_reduced");
+    assert!(before.status.success());
+    assert_eq!(before.stdout, b"called\n");
+    assert_eq!(after, before);
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
+fn lockstep_repetitions_keep_matching_positions_when_a_sequence_is_reused() {
+    let source = r#"
+macro_rules! a { () => {} }
+macro_rules! longer { () => {} }
+macro_rules! emit {
+    ($([$($name:ident)*; $($other:ident)*])*) => {
+        fn run() { $( $( $name!(); $other!(); )+ println!("ok"); )* }
+        $($(fn $name() {})*)*
+    }
+}
+emit!([longer a; a longer]);
+macro_rules! values {
+    ($($name:ident)*; $($value:literal)*) => { $(fn $name() -> u32 { $value })* }
+}
+values!(unused kept; 1 2);
+fn main() { longer(); a(); run(); println!("{}", kept()); }
+"#;
+    let analyzer = Analyzer::new().unwrap();
+    let original = input(source, &host_target());
+    let reduction = analyzer.reduce(&original).unwrap();
+    let reduced = original.with_source(reduction.reduced_source());
+    assert!(reduced.source.contains("emit!([longer a; a longer]);"));
+    assert!(reduced.source.contains("values!(kept; 2);"));
+    assert_eq!(analyzer.reduce(&reduced).unwrap(), reduction);
+    let options = CompilationOptions::default();
+    let before = compile_and_run(&original, &options, "lockstep_original");
+    let after = compile_and_run(&reduced, &options, "lockstep_reduced");
+    assert!(before.status.success());
+    assert_eq!(before.stdout, b"ok\n2\n");
+    assert_eq!(after, before);
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
+fn shared_transcriber_plus_needs_input_in_each_surviving_call() {
+    let source = r#"
+macro_rules! leaf { () => {} }
+macro_rules! required { () => { println!("ok"); } }
+macro_rules! emit { ($name:ident; $($var:ident)?) => {fn $name(){ $($var!();)+ }} }
+emit!(first; leaf);
+emit!(second; required);
+emit!(unused; leaf);
+fn main() { first(); second(); }
+"#;
+    let analyzer = Analyzer::new().unwrap();
+    let original = input(source, &host_target());
+    let reduction = analyzer.reduce(&original).unwrap();
+    let reduced = original.with_source(reduction.reduced_source());
+    assert!(reduced.source.contains("emit!(first; leaf);"));
+    assert!(!reduced.source.contains("emit!(unused;"));
+    assert_eq!(analyzer.reduce(&reduced).unwrap(), reduction);
+    let result = compile_and_run(&reduced, &CompilationOptions::default(), "shared_plus");
+    assert!(result.status.success());
+    assert_eq!(result.stdout, b"ok\n");
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
 fn macro_product_identity_preserves_public_keys_across_reduction() {
     let analyzer = Analyzer::new().expect("the qualified compiler artifact must be accepted");
     let target = host_target();
@@ -1347,6 +1646,101 @@ fn native_link_and_explicit_library_entry_reduce_together() {
         .reduce(&fixed_input)
         .expect("the reduced library must remain byte-identical");
     assert_eq!(fixed.reduced_source(), expected);
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
+fn unused_functions_with_local_attributes_and_their_macros_disappear_together() {
+    let source = concat!(
+        "macro_rules! leaf { () => {\n",
+        "    /// unused documentation\n",
+        "    #[inline(always)]\n",
+        "    fn unused_free() {}\n",
+        "} }\n",
+        "macro_rules! outer { () => { leaf!(); } }\n",
+        "outer!();\n",
+        "struct Useful;\n",
+        "macro_rules! method { () => {\n",
+        "    #[doc = \"unused method\"]\n",
+        "    #[cold]\n",
+        "    fn unused_method() {}\n",
+        "} }\n",
+        "impl Useful { method!(); fn value() -> u32 { 42 } }\n",
+        "macro_rules! configured { () => {\n",
+        "    #[cfg_attr(all(), inline(never))]\n",
+        "    fn unused_configured() {}\n",
+        "} }\n",
+        "configured!();\n",
+        "fn main() { println!(\"{}\", Useful::value()); }\n",
+    );
+    let analyzer = Analyzer::new().expect("the qualified compiler artifact must be accepted");
+    let target = host_target();
+    let original_input = input(source, &target);
+    let reduction = analyzer.reduce(&original_input).unwrap();
+    assert!(!reduction.reduced_source().contains("macro_rules!"));
+    assert!(!reduction.reduced_source().contains("unused_"));
+    let reduced_input = input(reduction.reduced_source(), &target);
+    assert_eq!(analyzer.reduce(&reduced_input).unwrap(), reduction);
+    let options = CompilationOptions::default();
+    let original = compile_and_run(&original_input, &options, "generated_attributes_original");
+    let reduced = compile_and_run(&reduced_input, &options, "generated_attributes_reduced");
+    assert!(original.status.success());
+    assert_eq!(original.stdout, b"42\n");
+    assert_eq!(reduced.status, original.status);
+    assert_eq!(reduced.stdout, original.stdout);
+    assert_eq!(reduced.stderr, original.stderr);
+}
+
+#[cfg(rust_item_dependencies_patched)]
+#[test]
+fn generated_inline_functions_keep_live_calls_and_exported_symbols() {
+    let source = concat!(
+        "macro_rules! emit { () => {\n",
+        "    #[inline]\n",
+        "    fn value() -> u32 { 42 }\n",
+        "    #[cold]\n",
+        "    fn unused() {}\n",
+        "} }\n",
+        "emit!();\n",
+        "macro_rules! export { () => {\n",
+        "    #[inline]\n",
+        "    #[unsafe(no_mangle)]\n",
+        "    pub extern \"C\" fn exported() -> u32 { 7 }\n",
+        "} }\n",
+        "export!();\n",
+        "fn main() { println!(\"{}\", value()); }\n",
+    );
+    let analyzer = Analyzer::new().expect("the qualified compiler artifact must be accepted");
+    let target = host_target();
+    let original_input = input(source, &target);
+    let reduction = analyzer.reduce(&original_input).unwrap();
+    assert!(!reduction.reduced_source().contains("fn unused"));
+    assert!(
+        reduction
+            .reduced_source()
+            .contains("#[inline]\n    fn value")
+    );
+    assert!(reduction.reduced_source().contains("#[unsafe(no_mangle)]"));
+    assert!(reduction.reduced_source().contains("fn exported()"));
+    assert!(reduction.reduced_source().contains("export!();"));
+    let reduced_input = input(reduction.reduced_source(), &target);
+    assert_eq!(analyzer.reduce(&reduced_input).unwrap(), reduction);
+    let options = CompilationOptions::default();
+    let original = compile_and_run(
+        &original_input,
+        &options,
+        "generated_attributes_live_original",
+    );
+    let reduced = compile_and_run(
+        &reduced_input,
+        &options,
+        "generated_attributes_live_reduced",
+    );
+    assert!(original.status.success());
+    assert_eq!(original.stdout, b"42\n");
+    assert_eq!(reduced.status, original.status);
+    assert_eq!(reduced.stdout, original.stdout);
+    assert_eq!(reduced.stderr, original.stderr);
 }
 
 #[cfg(rust_item_dependencies_patched)]

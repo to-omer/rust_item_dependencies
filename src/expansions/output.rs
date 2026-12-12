@@ -868,7 +868,7 @@ fn classify_definition_products(
             }
             path.push(current);
             current = current_definition
-                .parent
+                .source_parent()
                 .ok_or(ExpansionError::IncompleteOrigin)?;
         };
         for member in path {
@@ -911,7 +911,9 @@ fn classify_definition_products(
                 }
                 MacroDefinitionProductRole::Subordinate => {
                     path.push(current);
-                    current = record.parent.ok_or(ExpansionError::IncompleteOrigin)?;
+                    current = record
+                        .source_parent()
+                        .ok_or(ExpansionError::IncompleteOrigin)?;
                 }
             }
         };
@@ -1205,6 +1207,7 @@ mod product_classification_tests {
             key: DefinitionKey(Vec::new()),
             kind: DefinitionKind::Function,
             parent: None,
+            generated_owner: None,
             origin: DefinitionOrigin::Written {
                 unit: SourceUnitId(0),
                 unit_range: ByteRange { start: 0, end: 100 },
@@ -1226,6 +1229,7 @@ mod product_classification_tests {
             key: DefinitionKey(Vec::new()),
             kind,
             parent: Some(DefinitionId(parent)),
+            generated_owner: None,
             origin: DefinitionOrigin::Expanded {
                 invocation: SourceUnitId(1),
                 invocation_range: ByteRange { start: 10, end: 20 },

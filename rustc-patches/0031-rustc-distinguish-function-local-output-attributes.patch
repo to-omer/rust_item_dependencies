@@ -1,0 +1,71 @@
+From dc9da28d4a749b06d49f6c2d52f123101372a194 Mon Sep 17 00:00:00 2001
+From: to-omer <48119218+to-omer@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:49:00 +0900
+Subject: [PATCH] rustc: classify function-local attributes in macro output
+
+Keep attributes affecting only a generated function with that function's
+output, so they do not add a dependency from the enclosing owner to an
+unused macro invocation.
+---
+diff --git a/compiler/rustc_expand/src/expand.rs b/compiler/rustc_expand/src/expand.rs
+index a26287fd1..83dfac6a4 100644
+--- a/compiler/rustc_expand/src/expand.rs
++++ b/compiler/rustc_expand/src/expand.rs
+@@ -1477,11 +1477,24 @@ fn classify_macro_owner_output(fragment: &AstFragment) -> MacroOwnerOutputClassi
+ }
+ 
+ fn classify_items<'a>(mut items: impl Iterator<Item = &'a ast::Item>) -> (bool, bool) {
+-    (items.all(|item| item.attrs.is_empty()), false)
++    (items.all(item_attributes_are_local), false)
++}
++
++fn item_attributes_are_local(item: &ast::Item) -> bool {
++    item.attrs.is_empty()
++        || (matches!(&item.kind, ItemKind::Fn(function) if function.body.is_some())
++            && function_attributes_are_local(&item.attrs))
+ }
+ 
+ fn classify_assoc_items<'a>(mut items: impl Iterator<Item = &'a ast::AssocItem>) -> (bool, bool) {
+-    (items.all(|item| item.attrs.is_empty()), false)
++    (
++        items.all(|item| {
++            item.attrs.is_empty()
++                || (matches!(&item.kind, AssocItemKind::Fn(function) if function.body.is_some())
++                    && function_attributes_are_local(&item.attrs))
++        }),
++        false,
++    )
+ }
+ 
+ fn classify_foreign_items<'a>(
+@@ -1490,6 +1503,21 @@ fn classify_foreign_items<'a>(
+     (items.all(|item| item.attrs.is_empty()), false)
+ }
+ 
++fn function_attributes_are_local(attrs: &[ast::Attribute]) -> bool {
++    // Invocation collection has already replaced attribute macros with placeholders.
++    // These remaining attributes describe the function or record its configuration.
++    attrs.iter().all(|attr| match &attr.kind {
++        AttrKind::Synthetic(trace) => match &**trace {
++            SyntheticAttr::CfgTrace(_) | SyntheticAttr::CfgAttrTrace(_) => true,
++        },
++        AttrKind::DocComment(..) | AttrKind::Normal(..) => {
++            attr.style == AttrStyle::Outer
++                && (matches!(attr.name(), Some(sym::inline | sym::cold))
++                    || attr.doc_str().is_some())
++        }
++    })
++}
++
+ fn classify_stmts(stmts: &[ast::Stmt]) -> (bool, bool) {
+     stmts.iter().fold((true, false), |(complete, intrinsic), stmt| {
+         let (stmt_complete, stmt_intrinsic) = classify_effect_stmt(stmt);
+@@ -1499,7 +1527,7 @@ fn classify_stmts(stmts: &[ast::Stmt]) -> (bool, bool) {
+ 
+ fn classify_effect_stmt(stmt: &ast::Stmt) -> (bool, bool) {
+     match &stmt.kind {
+-        StmtKind::Item(item) => (item.attrs.is_empty(), false),
++        StmtKind::Item(item) => (item_attributes_are_local(item), false),
+         StmtKind::MacCall(mac) => (mac.attrs.is_empty(), false),
+         StmtKind::Empty => (true, false),
+         StmtKind::Expr(expr) | StmtKind::Semi(expr) => classify_effect_expr(expr),

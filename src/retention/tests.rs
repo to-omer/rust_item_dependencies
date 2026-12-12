@@ -542,6 +542,7 @@ fn written_definition(
         }]),
         kind,
         parent: parent.map(DefinitionId),
+        generated_owner: None,
         origin,
     }
 }
@@ -569,6 +570,7 @@ fn expanded_definition(
         }]),
         kind,
         parent: parent.map(DefinitionId),
+        generated_owner: None,
         origin,
     }
 }
@@ -588,6 +590,7 @@ fn compiler_generated_definition(id: u32, parent: u32) -> Definition {
         }]),
         kind: DefinitionKind::OpaqueType,
         parent: Some(DefinitionId(parent)),
+        generated_owner: None,
         origin,
     }
 }
@@ -607,6 +610,7 @@ fn injected_definition(id: u32, parent: u32) -> Definition {
         }]),
         kind: DefinitionKind::Use,
         parent: Some(DefinitionId(parent)),
+        generated_owner: None,
         origin,
     }
 }
@@ -2247,6 +2251,9 @@ fn only_validated_outputless_macro_facts_are_excluded() {
         observed_selections: vec![SourceUnitId(4)],
     }];
     inventory.macro_templates = vec![MacroTemplateSourceFacts {
+        nonempty_matcher: None,
+        paired_inputs: Vec::new(),
+        repetition_drivers: Vec::new(),
         unit: SourceUnitId(5),
         rule: SourceUnitId(4),
     }];
@@ -3070,6 +3077,9 @@ fn a_known_outputless_generated_child_delegates_its_use_and_keeps_its_rule_compi
         },
     ];
     inventory.macro_templates = vec![MacroTemplateSourceFacts {
+        nonempty_matcher: None,
+        paired_inputs: Vec::new(),
+        repetition_drivers: Vec::new(),
         unit: SourceUnitId(5),
         rule: SourceUnitId(4),
     }];
@@ -4123,6 +4133,9 @@ fn macro_product_validation_rejects_missing_duplicate_and_cross_kind_facts() {
         observed_selections: vec![SourceUnitId(4)],
     }];
     inventory.macro_templates = vec![MacroTemplateSourceFacts {
+        nonempty_matcher: None,
+        paired_inputs: Vec::new(),
+        repetition_drivers: Vec::new(),
         unit: SourceUnitId(5),
         rule: SourceUnitId(4),
     }];
@@ -4494,10 +4507,16 @@ fn generated_macro_products_inherit_their_parent_product_provenance() {
     ];
     inventory.macro_templates = vec![
         MacroTemplateSourceFacts {
+            nonempty_matcher: None,
+            paired_inputs: Vec::new(),
+            repetition_drivers: Vec::new(),
             unit: SourceUnitId(5),
             rule: SourceUnitId(4),
         },
         MacroTemplateSourceFacts {
+            nonempty_matcher: None,
+            paired_inputs: Vec::new(),
+            repetition_drivers: Vec::new(),
             unit: SourceUnitId(8),
             rule: SourceUnitId(7),
         },
@@ -4784,6 +4803,7 @@ fn nonempty_macro_repetition_adds_a_source_disjunction() {
     assert_eq!(
         constraints.disjunctions,
         vec![SourceDisjunction {
+            also_requires: None,
             trigger: SourceUnitId(2),
             choices: vec![SourceUnitId(3), SourceUnitId(4)],
         }]
@@ -5580,6 +5600,7 @@ fn source_disjunction_is_independent_of_gate_and_choice_delta_order() {
             &singleton_units,
             &macro_products,
             &[SourceDisjunction {
+                also_requires: None,
                 trigger: SourceUnitId(1),
                 choices: vec![SourceUnitId(4)],
             }],
@@ -5659,6 +5680,7 @@ fn disjunction_closures_visit_reverse_chains_once_across_waves() {
 
     let source_disjunctions = (1..=COUNT)
         .map(|trigger| SourceDisjunction {
+            also_requires: None,
             trigger: SourceUnitId(trigger),
             choices: vec![SourceUnitId(trigger - 1)],
         })
@@ -7399,6 +7421,9 @@ fn macro_source_contributor_index_is_keyed_and_fails_closed() {
             ),
         ]);
         templates.push(MacroTemplateSourceFacts {
+            nonempty_matcher: None,
+            paired_inputs: Vec::new(),
+            repetition_drivers: Vec::new(),
             unit: SourceUnitId(template),
             rule: SourceUnitId(rule),
         });
@@ -7487,10 +7512,16 @@ fn use_template_facts_accept_their_written_kind_without_private_component_kind()
     let mut inventory = inventory("use path", units);
     inventory.macro_templates = vec![
         MacroTemplateSourceFacts {
+            nonempty_matcher: None,
+            paired_inputs: Vec::new(),
+            repetition_drivers: Vec::new(),
             unit: SourceUnitId(2),
             rule: SourceUnitId(1),
         },
         MacroTemplateSourceFacts {
+            nonempty_matcher: None,
+            paired_inputs: Vec::new(),
+            repetition_drivers: Vec::new(),
             unit: SourceUnitId(3),
             rule: SourceUnitId(1),
         },

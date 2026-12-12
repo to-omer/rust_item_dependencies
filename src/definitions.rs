@@ -27,8 +27,8 @@ use crate::rewrite::{SourceRewrite, SourceRewriteError};
 #[cfg(rust_item_dependencies_patched)]
 use crate::source::EditableMacroSourceRole;
 use crate::source::{
-    ByteRange, CfgState, MacroProductSource, SourceError, SourceInventory, WrittenUnitKind,
-    original_span_range,
+    ByteRange, CfgState, MacroProductSource, PieceKind, SourceError, SourceInventory,
+    WrittenUnitKind, original_span_range,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,6 +83,7 @@ impl From<GraphError> for DefinitionError {
 struct RawDefinition {
     compiler_id: LocalDefId,
     parent: Option<LocalDefId>,
+    generated_owner: Option<LocalDefId>,
     kind: DefinitionKind,
     origin: DefinitionOrigin,
     product_basis: Option<Vec<MacroProductSource>>,
@@ -107,6 +108,87 @@ pub(crate) struct DefinitionIdentityUniverse {
     ordinals: BTreeMap<DefinitionIdentityKey, u32>,
 }
 
+impl DefinitionIdentityUniverse {
+    /// Keeps the original identity of each surviving macro contributor when
+    /// an inner deletion removes tokens from one end of its range.
+    pub(crate) fn project_through_rewrite(
+        &mut self,
+        inventory: &SourceInventory,
+        rewrite: &SourceRewrite,
+    ) -> Result<(), SourceRewriteError> {
+        let mut retained = rewrite.pieces().iter().peekable();
+        let surviving_tokens = inventory
+            .pieces
+            .iter()
+            .filter(|piece| piece.kind == PieceKind::Token)
+            .filter_map(|token| {
+                while retained
+                    .peek()
+                    .is_some_and(|piece| piece.original_range.end <= token.range.start)
+                {
+                    retained.next();
+                }
+                retained
+                    .peek()
+                    .is_some_and(|piece| piece.original_range.contains(token.range))
+                    .then_some(token.range)
+            })
+            .collect::<Vec<_>>();
+
+        let mut projected_ordinals = BTreeMap::new();
+        for (mut identity, ordinal) in std::mem::take(&mut self.ordinals) {
+            let mut survives = true;
+            for part in &mut identity.0 {
+                let origin_range = match part.origin {
+                    DefinitionOriginKey::Written { anchor, .. }
+                        if part.kind != DefinitionKind::Crate =>
+                    {
+                        Some(anchor)
+                    }
+                    DefinitionOriginKey::Expanded {
+                        invocation_range, ..
+                    } => Some(invocation_range),
+                    _ => None,
+                };
+                if let Some(range) = origin_range
+                    && !range.is_empty()
+                    && !surviving_tokens
+                        .get(surviving_tokens.partition_point(|token| token.start < range.start))
+                        .is_some_and(|token| range.contains(*token))
+                {
+                    survives = false;
+                    break;
+                }
+                let Some(basis) = &mut part.product_basis else {
+                    continue;
+                };
+                for source in basis {
+                    let first =
+                        surviving_tokens.partition_point(|token| token.start < source.range.start);
+                    let end =
+                        surviving_tokens.partition_point(|token| token.end <= source.range.end);
+                    if first >= end {
+                        survives = false;
+                        break;
+                    }
+                    source.range = ByteRange {
+                        start: surviving_tokens[first].start,
+                        end: surviving_tokens[end - 1].end,
+                    };
+                }
+                if !survives {
+                    break;
+                }
+            }
+            if survives && projected_ordinals.insert(identity, ordinal).is_some() {
+                return Err(SourceRewriteError::InvalidRetention);
+            }
+        }
+        self.ordinals = projected_ordinals;
+        Ok(())
+    }
+}
+
 struct RawEdge {
     from: LocalDefId,
     to: DefId,
@@ -129,6 +211,8 @@ pub(crate) struct CollectedDefinitions {
     product_bases: Vec<Option<Vec<MacroProductSource>>>,
     identity_universe: DefinitionIdentityUniverse,
     hir_definitions: BTreeSet<u32>,
+    #[cfg(rust_item_dependencies_patched)]
+    pub(crate) macro_resolutions: Vec<(ExpnId, DefinitionEdge)>,
 }
 
 impl CollectedDefinitions {
@@ -241,7 +325,21 @@ pub(crate) fn collect_definition_graph(
 ) -> Result<DefinitionGraph, DefinitionError> {
     let provenance = collect_macro_provenance(compiler, tcx, source, outputs)
         .map_err(|_| DefinitionError::IncompleteDefinition)?;
-    collect_definitions(compiler, tcx, source, &provenance).map(|definitions| definitions.graph)
+    let definitions = collect_definitions(compiler, tcx, source, &provenance)?;
+    #[cfg(rust_item_dependencies_patched)]
+    {
+        let mut graph = definitions.graph;
+        graph.edges.extend(
+            definitions
+                .macro_resolutions
+                .into_iter()
+                .map(|(_, edge)| edge),
+        );
+        return DefinitionGraph::new(graph.definitions, graph.external_definitions, graph.edges)
+            .map_err(Into::into);
+    }
+    #[cfg(not(rust_item_dependencies_patched))]
+    Ok(definitions.graph)
 }
 
 pub(crate) fn collect_definitions(
@@ -274,8 +372,13 @@ pub(crate) fn collect_definitions_with_identity(
         .map(|definition| {
             let kind = definition_kind(tcx, definition, &hir_definitions)?;
             let parent = tcx.opt_local_parent(definition);
-            let (origin, product_basis) =
-                definition_origin(&origin_context, definition, kind, parent)?;
+            let generated_owner = anonymous_associated_type_method(tcx, definition)?;
+            let (origin, product_basis) = definition_origin(
+                &origin_context,
+                definition,
+                kind,
+                generated_owner.or(parent),
+            )?;
             let def_key = tcx.def_key(definition);
             let name = match def_key.disambiguated_data.data {
                 DefPathData::AnonAssocTy(method) => Some(method.to_string()),
@@ -284,6 +387,7 @@ pub(crate) fn collect_definitions_with_identity(
             Ok(RawDefinition {
                 compiler_id: definition,
                 parent,
+                generated_owner,
                 kind,
                 origin,
                 product_basis,
@@ -295,6 +399,7 @@ pub(crate) fn collect_definitions_with_identity(
 
     let identity_universe =
         assign_structural_ordinals(&mut raw_definitions, coordinates, expected_identity)?;
+    #[cfg(rust_item_dependencies_patched)]
     let source_owners = source_definition_owners(source, &raw_definitions);
     let (definitions, local_ids, product_bases) = canonicalize_definitions(raw_definitions)?;
 
@@ -302,15 +407,8 @@ pub(crate) fn collect_definitions_with_identity(
         .map_err(DefinitionError::at_hir)?;
     collect_typeck_edges(compiler, tcx, source, &mut raw_edges)
         .map_err(DefinitionError::at_typeck)?;
-    collect_import_edges(
-        compiler,
-        tcx,
-        source,
-        &source_owners,
-        provenance,
-        &mut raw_edges,
-    )
-    .map_err(DefinitionError::at_import)?;
+    collect_import_edges(compiler, tcx, source, &mut raw_edges)
+        .map_err(DefinitionError::at_import)?;
     for compiler_id in tcx.iter_local_def_id() {
         let definition_id = *local_ids
             .get(&raw_local_id(compiler_id))
@@ -384,14 +482,32 @@ pub(crate) fn collect_definitions_with_identity(
         .iter()
         .map(|definition| definition.key.clone())
         .collect();
-    Ok(CollectedDefinitions {
+    let definitions = CollectedDefinitions {
         graph,
         compiler_ids: local_ids,
         identity_keys,
         product_bases,
         identity_universe,
         hir_definitions,
-    })
+        #[cfg(rust_item_dependencies_patched)]
+        macro_resolutions: Vec::new(),
+    };
+    #[cfg(rust_item_dependencies_patched)]
+    {
+        let mut definitions = definitions;
+        collect_macro_resolution_edges(
+            compiler,
+            tcx,
+            source,
+            &source_owners,
+            provenance,
+            &mut definitions,
+        )
+        .map_err(DefinitionError::at_import)?;
+        Ok(definitions)
+    }
+    #[cfg(not(rust_item_dependencies_patched))]
+    Ok(definitions)
 }
 
 pub(crate) fn normalize_definition_key(
@@ -551,6 +667,32 @@ impl<'tcx> Visitor<'tcx> for HirDefinitionCollector<'tcx> {
         }
         intravisit::walk_expr(self, expression);
     }
+}
+
+pub(crate) fn anonymous_associated_type_method(
+    tcx: TyCtxt<'_>,
+    definition: LocalDefId,
+) -> Result<Option<LocalDefId>, DefinitionError> {
+    if !matches!(
+        tcx.def_key(definition).disambiguated_data.data,
+        DefPathData::AnonAssocTy(_)
+    ) {
+        return Ok(None);
+    }
+    let method = match tcx.opt_rpitit_info(definition.to_def_id()) {
+        Some(
+            ty::ImplTraitInTraitData::Trait { fn_def_id, .. }
+            | ty::ImplTraitInTraitData::Impl { fn_def_id },
+        ) => fn_def_id.as_local(),
+        None => None,
+    };
+    let method = method
+        .filter(|&method| {
+            tcx.def_kind(method) == DefKind::AssocFn
+                && tcx.opt_local_parent(method) == tcx.opt_local_parent(definition)
+        })
+        .ok_or(DefinitionError::IncompleteDefinition)?;
+    Ok(Some(method))
 }
 
 fn definition_kind(
@@ -1398,6 +1540,7 @@ fn canonicalize_definitions(
             key: DefinitionKey(parts),
             kind: raw.kind,
             parent,
+            generated_owner: None,
             origin: raw.origin.clone(),
         });
         product_bases.push(raw.product_basis.clone());
@@ -1428,6 +1571,15 @@ fn canonicalize_definitions(
     );
     if output.len() != definitions.len() {
         return Err(DefinitionError::IncompleteDefinition);
+    }
+    for raw in definitions {
+        if let Some(owner) = raw.generated_owner {
+            let id = local_ids[&raw_local_id(raw.compiler_id)];
+            output[id.0 as usize].generated_owner = local_ids.get(&raw_local_id(owner)).copied();
+            if output[id.0 as usize].generated_owner.is_none() {
+                return Err(DefinitionError::IncompleteDefinition);
+            }
+        }
     }
     Ok((output, local_ids, product_bases))
 }
@@ -2074,6 +2226,9 @@ fn collect_typeck_edges(
                 owner: results.hir_owner,
                 local_id,
             };
+            if is_identity_shared_reborrow(results.node_type_opt(site), adjustments) {
+                continue;
+            }
             let from = tcx.hir_enclosing_body_owner(site);
             let site_span = tcx.hir_span(site);
             for adjustment in adjustments {
@@ -2196,6 +2351,29 @@ fn collect_typeck_edges(
         }
     }
     collect_field_edges(compiler, tcx, source, edges)
+}
+
+fn is_identity_shared_reborrow<'tcx>(
+    input: Option<Ty<'tcx>>,
+    adjustments: &[ty::adjustment::Adjustment<'tcx>],
+) -> bool {
+    use ty::adjustment::{Adjust, AutoBorrow, AutoBorrowMutability, DerefAdjustKind};
+
+    let Some(input) = input else {
+        return false;
+    };
+    let [deref, borrow] = adjustments else {
+        return false;
+    };
+    matches!(
+        (*input.kind(), *borrow.target.kind()),
+        (ty::Ref(_, before, hir::Mutability::Not), ty::Ref(_, after, hir::Mutability::Not))
+            if before == after && deref.target == before
+    ) && matches!(deref.kind, Adjust::Deref(DerefAdjustKind::Builtin))
+        && matches!(
+            borrow.kind,
+            Adjust::Borrow(AutoBorrow::Ref(AutoBorrowMutability::Not))
+        )
 }
 
 fn type_dependent_kind_and_span(
@@ -2530,8 +2708,6 @@ fn collect_import_edges(
     _compiler: &Compiler,
     _tcx: TyCtxt<'_>,
     _source: &SourceInventory,
-    _source_owners: &BTreeMap<crate::source::SourceUnitId, LocalDefId>,
-    _provenance: &MacroProvenance,
     _edges: &mut Vec<RawEdge>,
 ) -> Result<(), DefinitionError> {
     Err(DefinitionError::IncompleteDependency)
@@ -2542,8 +2718,6 @@ fn collect_import_edges(
     compiler: &Compiler,
     tcx: TyCtxt<'_>,
     source: &SourceInventory,
-    source_owners: &BTreeMap<crate::source::SourceUnitId, LocalDefId>,
-    provenance: &MacroProvenance,
     edges: &mut Vec<RawEdge>,
 ) -> Result<(), DefinitionError> {
     for record in &tcx.resolutions(()).resolved_import_uses {
@@ -2593,6 +2767,19 @@ fn collect_import_edges(
         }
     }
 
+    Ok(())
+}
+
+#[cfg(rust_item_dependencies_patched)]
+fn collect_macro_resolution_edges(
+    compiler: &Compiler,
+    tcx: TyCtxt<'_>,
+    source: &SourceInventory,
+    source_owners: &BTreeMap<crate::source::SourceUnitId, LocalDefId>,
+    provenance: &MacroProvenance,
+    definitions: &mut CollectedDefinitions,
+) -> Result<(), DefinitionError> {
+    let mut edges = Vec::new();
     for expansion in provenance.observed_expansion_ids() {
         let origin = tcx
             .resolutions(())
@@ -2619,13 +2806,19 @@ fn collect_import_edges(
         } else {
             origin.parent_definition
         };
+        let from = definitions
+            .definition_id(from)
+            .ok_or(DefinitionError::IncompleteDependency)?;
         if let Some(target) = macro_definition {
-            edges.push(RawEdge {
-                from,
-                to: target,
-                kind: DependencyKind::MacroPath,
-                site: Some(invocation.call_range),
-            });
+            edges.push((
+                expansion,
+                DefinitionEdge {
+                    from,
+                    to: definitions.target(tcx, target)?,
+                    kind: DependencyKind::MacroPath,
+                    sites: vec![invocation.call_range],
+                },
+            ));
         }
         for record in &origin.resolved_import_uses {
             let site =
@@ -2641,15 +2834,19 @@ fn collect_import_edges(
                 return Err(DefinitionError::IncompleteDependency);
             }
             for step in &record.import_chain {
-                edges.push(RawEdge {
-                    from,
-                    to: step.definition.to_def_id(),
-                    kind: DependencyKind::ImportLeaf,
-                    site: Some(site),
-                });
+                edges.push((
+                    expansion,
+                    DefinitionEdge {
+                        from,
+                        to: definitions.target(tcx, step.definition.to_def_id())?,
+                        kind: DependencyKind::ImportLeaf,
+                        sites: vec![site],
+                    },
+                ));
             }
         }
     }
+    definitions.macro_resolutions = edges;
     Ok(())
 }
 
@@ -7854,8 +8051,6 @@ mod exact_tests {
                 [
                     marker_in(source, "value.inherent();", "value"),
                     marker_in(source, "value.scale();", "value"),
-                    marker_in(source, "Value::inherent(&value);", "&value"),
-                    marker_in(source, "<Value as Scale>::scale(&value);", "&value"),
                     marker_in(source, "Wrapper(value).inherent();", "Wrapper(value)"),
                 ],
             ),

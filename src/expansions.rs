@@ -219,6 +219,24 @@ pub(crate) fn collect_expansions(
         }
     }
 
+    for (expansion, resolution) in &definitions.macro_resolutions {
+        let expansion = expansion_id(*expansion).ok_or(ExpansionError::IncompleteOrigin)?;
+        edges.push(edge(
+            GraphNode::Expansion(expansion),
+            definition_node(resolution.to),
+            DependencyKind::MacroResolution {
+                owner: resolution.from,
+                kind: resolution.kind,
+            },
+            resolution
+                .sites
+                .iter()
+                .copied()
+                .map(ObservationSite::Source)
+                .collect(),
+        ));
+    }
+
     let mut generated_by = Vec::new();
     for definition in tcx.iter_local_def_id() {
         let Some(id) = definitions.definition_id(definition) else {
@@ -425,6 +443,8 @@ fn definition_expansion(
     tcx: TyCtxt<'_>,
     mut definition: rustc_hir::def_id::LocalDefId,
 ) -> Result<ExpnId, ExpansionError> {
+    definition = crate::definitions::anonymous_associated_type_method(tcx, definition)?
+        .unwrap_or(definition);
     let mut visited = Vec::new();
     loop {
         if visited.contains(&definition) {

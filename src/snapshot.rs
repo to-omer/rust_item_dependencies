@@ -148,6 +148,10 @@ pub(crate) enum SnapshotObservationSite {
 pub(crate) enum SnapshotEdgeFrom {
     Node(SnapshotNodeKey),
     SourceAssociatedItem,
+    MacroResolution {
+        expansion: ExpansionKey,
+        owner: DefinitionKey,
+    },
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -372,10 +376,33 @@ impl CompilerDecisionSnapshot {
             let Some(sites) = snapshot_observation_sites(&edge.sites, source_filter)? else {
                 continue;
             };
+            let (from, kind) = match edge.kind {
+                DependencyKind::MacroResolution { owner, kind } => {
+                    let GraphNode::Expansion(expansion) = edge.from else {
+                        return Err(SnapshotError::InvalidEdge);
+                    };
+                    // The source owner also disappears when its item is pruned,
+                    // even if the outer written macro invocation survives.
+                    if !selected.contains(&GraphNode::Definition(owner)) {
+                        continue;
+                    }
+                    (
+                        SnapshotEdgeFrom::MacroResolution {
+                            expansion: snapshot_expansion_key(&expansion_keys, expansion)?.clone(),
+                            owner: definition_key(graph, owner)?.clone(),
+                        },
+                        DependencyKind::Definition(kind),
+                    )
+                }
+                _ => (
+                    SnapshotEdgeFrom::Node(node_key(graph, &expansion_keys, edge.from)?),
+                    snapshot_dependency_kind(&edge.kind),
+                ),
+            };
             let snapshot = SnapshotEdge {
-                from: SnapshotEdgeFrom::Node(node_key(graph, &expansion_keys, edge.from)?),
+                from,
                 to: node_key(graph, &expansion_keys, edge.to)?,
-                kind: snapshot_dependency_kind(&edge.kind),
+                kind,
                 sites,
             };
             edges.extend(project_source_associated_item(snapshot));
@@ -1532,6 +1559,7 @@ mod tests {
             }]),
             kind,
             parent: None,
+            generated_owner: None,
             origin,
         }
     }
@@ -1638,6 +1666,7 @@ mod tests {
                     key: definition_key,
                     kind: DefinitionKind::Function,
                     parent: None,
+                    generated_owner: None,
                     origin,
                 }],
                 external_definitions: Vec::new(),
@@ -2084,6 +2113,7 @@ mod tests {
                     }]),
                     kind: DefinitionKind::Function,
                     parent: None,
+                    generated_owner: None,
                     origin,
                 }
             })
@@ -2888,6 +2918,7 @@ mod tests {
             key: main_key.clone(),
             kind: DefinitionKind::Function,
             parent: None,
+            generated_owner: None,
             origin: DefinitionOrigin::Written {
                 unit: SourceUnitId(0),
                 unit_range: ByteRange { start: 0, end: 2 },

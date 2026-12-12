@@ -162,6 +162,7 @@ fn same_product_basis_definitions_share_retention_contributors() {
         key: DefinitionKey(vec![root_part.clone()]),
         kind: DefinitionKind::Crate,
         parent: None,
+        generated_owner: None,
         origin: root_origin,
     };
     let expanded = |id: u32, ordinal: u32| {
@@ -182,6 +183,7 @@ fn same_product_basis_definitions_share_retention_contributors() {
             key: DefinitionKey(vec![root_part.clone(), part]),
             kind: DefinitionKind::Use,
             parent: Some(DefinitionId(0)),
+            generated_owner: None,
             origin,
         }
     };
@@ -350,6 +352,7 @@ fn identity_cohorts_form_one_shared_gate_across_a_bridging_group() {
         key: DefinitionKey(vec![root_part.clone()]),
         kind: DefinitionKind::Crate,
         parent: None,
+        generated_owner: None,
         origin: root_origin,
     };
     let expanded = |id: u32, name: &str| {
@@ -370,6 +373,7 @@ fn identity_cohorts_form_one_shared_gate_across_a_bridging_group() {
             key: DefinitionKey(vec![root_part.clone(), part]),
             kind: DefinitionKind::Use,
             parent: Some(DefinitionId(0)),
+            generated_owner: None,
             origin,
         }
     };
@@ -458,6 +462,7 @@ fn a_large_cross_producer_identity_cohort_has_linear_gate_facts() {
         key: DefinitionKey(vec![root_part.clone()]),
         kind: DefinitionKind::Crate,
         parent: None,
+        generated_owner: None,
         origin: root_origin,
     };
     let mut definitions = vec![root];
@@ -483,6 +488,7 @@ fn a_large_cross_producer_identity_cohort_has_linear_gate_facts() {
             ]),
             kind: DefinitionKind::Use,
             parent: Some(DefinitionId(0)),
+            generated_owner: None,
             origin,
         });
         edges.push(DefinitionEdge {
@@ -1095,6 +1101,8 @@ fn project_graph(collected: &TestCollection) -> GraphRef {
                     expansion: expansion_refs[&expansion].clone(),
                 });
             }
+            // Exact macro name and import paths are checked by the definition tests.
+            DependencyKind::MacroResolution { .. } => {}
             _ => panic!("unexpected expansion edge: {edge:?}"),
         }
     }

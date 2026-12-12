@@ -1,1 +1,1 @@
-macro_rules! consume{(x $($rest:tt)*)=>{{;}};}fn main(){consume!(x );println!("ok");}
+macro_rules! consume{(x $($rest:tt)*)=>{{}};}fn main(){consume!(x );println!("ok");}

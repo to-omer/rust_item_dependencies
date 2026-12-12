@@ -14,6 +14,13 @@ use super::{ByteRange, SourceUnitId};
 pub(crate) struct MacroTemplateSourceFacts {
     pub unit: SourceUnitId,
     pub rule: SourceUnitId,
+    /// One alternative per independently matched sequence in a lockstep
+    /// repetition. A surviving variable directly in the shell needs no edge.
+    pub repetition_drivers: Vec<Vec<SourceUnitId>>,
+    /// A '+' needs one witness. Its lockstep partners follow that choice.
+    pub nonempty_matcher: Option<u32>,
+    /// Elements with the same iteration path in jointly expanded sequences.
+    pub paired_inputs: Vec<(SourceUnitId, SourceUnitId)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
