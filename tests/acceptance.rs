@@ -1255,6 +1255,65 @@ fn required_assembly_preserves_every_active_source_unit() {
     }
 }
 
+#[cfg(all(rust_item_dependencies_patched, target_arch = "x86_64"))]
+#[test]
+fn register_assembly_preserves_operands_and_does_not_override_opaque_assembly() {
+    let source = r#"
+use std::arch::x86_64::*;
+fn unused() {}
+fn value() -> i32 { 21 }
+macro_rules! add {
+    ($reg:ident, $a:ident, $b:ident) => {
+        std::arch::asm!("paddd {0}, {1}", inout($reg) $a, in($reg) $b, options(pure, nomem, nostack))
+    };
+}
+fn main() {
+    unsafe {
+        let mut a = _mm_set1_epi32(value());
+        let b = _mm_set1_epi32(value());
+        add!(xmm_reg, a, b);
+        println!("{}", _mm_cvtsi128_si32(a));
+    }
+}
+"#;
+    let options = CompilationOptions::new().with_optimization_level(OptimizationLevel::O3);
+    let analyzer = Analyzer::new_with_options(options.clone()).unwrap();
+    let target = host_target();
+    let original = input(source, &target);
+    let reduction = analyzer.reduce(&original).unwrap();
+    let reduced = original.with_source(reduction.reduced_source());
+    assert!(reduced.source.contains("paddd {0}, {1}"));
+    assert!(reduced.source.contains("fn value"));
+    assert!(!reduced.source.contains("fn unused"));
+    assert_eq!(analyzer.reduce(&reduced).unwrap(), reduction);
+    let before = compile_and_run(&original, &options, "register_asm_original");
+    let after = compile_and_run(&reduced, &options, "register_asm_reduced");
+    assert!(before.status.success());
+    assert_eq!(before.stdout, b"42\n");
+    assert_eq!(after, before);
+    for opaque in [
+        source.replace("pure, nomem, ", ""),
+        source.replace("paddd {0}, {1}", "paddd {0}, {1}\\npaddd {0}, {1}"),
+        source.replace("paddd {0}, {1}", "paddd {0}, {1} /* hidden_symbol */"),
+        source.replace("unsafe {", "unsafe { std::arch::asm!(\"\");"),
+        source.replace("paddd {0}, {1}", "paddd {0:x}, {1:x}"),
+        source
+            .replace(
+                "paddd {0}, {1}",
+                "paddd {0}, xmmword ptr [rip + saved] /* {1} */",
+            )
+            .replace(
+                "fn unused() {}",
+                "#[unsafe(no_mangle)] static saved: u128 = 3; fn unused() {}",
+            )
+            .replace("pure, nomem, ", ""),
+    ] {
+        let original = input(&opaque, &target);
+        let result = analyzer.reduce(&original).unwrap();
+        assert_reduction("opaque assembly", &opaque, &result);
+    }
+}
+
 #[cfg(rust_item_dependencies_patched)]
 #[test]
 fn no_main_with_a_rust_entry_and_global_assembly_links_and_runs() {

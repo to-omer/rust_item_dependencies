@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::definitions::RegisterAssembly;
 use crate::source::{ByteRange, SourceUnitId, WrittenUnitKind};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -236,6 +237,7 @@ pub struct DefinitionEdge {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DefinitionGraph {
+    pub(crate) register_assembly: BTreeMap<DefinitionId, Vec<RegisterAssembly>>,
     pub definitions: Vec<Definition>,
     pub external_definitions: Vec<ExternalDefinition>,
     pub edges: Vec<DefinitionEdge>,
@@ -250,11 +252,27 @@ pub(crate) enum GraphError {
 }
 
 impl DefinitionGraph {
+    #[cfg(test)]
     pub(crate) fn new(
+        definitions: Vec<Definition>,
+        external_definitions: Vec<ExternalDefinition>,
+        edges: Vec<DefinitionEdge>,
+    ) -> Result<Self, GraphError> {
+        Self::with_assembly(definitions, external_definitions, edges, BTreeMap::new())
+    }
+
+    pub(crate) fn with_assembly(
         mut definitions: Vec<Definition>,
         mut external_definitions: Vec<ExternalDefinition>,
         edges: Vec<DefinitionEdge>,
+        register_assembly: BTreeMap<DefinitionId, Vec<RegisterAssembly>>,
     ) -> Result<Self, GraphError> {
+        if register_assembly
+            .keys()
+            .any(|id| id.0 as usize >= definitions.len())
+        {
+            return Err(GraphError::InvalidDefinition);
+        }
         definitions.sort_by_key(|definition| definition.id);
         external_definitions.sort_by_key(|definition| definition.id);
         if definitions
@@ -429,6 +447,7 @@ impl DefinitionGraph {
             return Err(GraphError::InvalidEdge);
         }
         Ok(Self {
+            register_assembly,
             definitions,
             external_definitions,
             edges,

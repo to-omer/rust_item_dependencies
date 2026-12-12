@@ -1,5 +1,9 @@
 //! Collection of local definitions and definition-level dependencies.
 
+mod assembly;
+
+pub(crate) use assembly::RegisterAssembly;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hir as hir;
@@ -335,8 +339,13 @@ pub(crate) fn collect_definition_graph(
                 .into_iter()
                 .map(|(_, edge)| edge),
         );
-        return DefinitionGraph::new(graph.definitions, graph.external_definitions, graph.edges)
-            .map_err(Into::into);
+        return DefinitionGraph::with_assembly(
+            graph.definitions,
+            graph.external_definitions,
+            graph.edges,
+            graph.register_assembly,
+        )
+        .map_err(Into::into);
     }
     #[cfg(not(rust_item_dependencies_patched))]
     Ok(definitions.graph)
@@ -403,8 +412,15 @@ pub(crate) fn collect_definitions_with_identity(
     let source_owners = source_definition_owners(source, &raw_definitions);
     let (definitions, local_ids, product_bases) = canonicalize_definitions(raw_definitions)?;
 
-    let mut raw_edges = collect_hir_edges(compiler, tcx, source, &hir_definitions)
-        .map_err(DefinitionError::at_hir)?;
+    let mut register_assembly = BTreeMap::new();
+    let mut raw_edges = collect_hir_edges(
+        compiler,
+        tcx,
+        source,
+        &hir_definitions,
+        &mut register_assembly,
+    )
+    .map_err(DefinitionError::at_hir)?;
     collect_typeck_edges(compiler, tcx, source, &mut raw_edges)
         .map_err(DefinitionError::at_typeck)?;
     collect_import_edges(compiler, tcx, source, &mut raw_edges)
@@ -476,7 +492,21 @@ pub(crate) fn collect_definitions_with_identity(
         })
         .collect::<Result<Vec<_>, DefinitionError>>()?;
 
-    let graph = DefinitionGraph::new(definitions, external_definitions, edges)?;
+    let register_assembly = register_assembly
+        .into_iter()
+        .map(|(owner, blocks)| {
+            let id = local_ids
+                .get(&owner)
+                .ok_or(DefinitionError::IncompleteDependency)?;
+            Ok((*id, blocks))
+        })
+        .collect::<Result<_, DefinitionError>>()?;
+    let graph = DefinitionGraph::with_assembly(
+        definitions,
+        external_definitions,
+        edges,
+        register_assembly,
+    )?;
     let identity_keys = graph
         .definitions
         .iter()
@@ -1623,8 +1653,10 @@ fn collect_hir_edges(
     tcx: TyCtxt<'_>,
     source: &SourceInventory,
     hir_definitions: &BTreeSet<u32>,
+    register_assembly: &mut BTreeMap<u32, Vec<RegisterAssembly>>,
 ) -> Result<Vec<RawEdge>, DefinitionError> {
     let mut collector = HirEdgeCollector {
+        register_assembly,
         compiler,
         tcx,
         source,
@@ -1693,6 +1725,7 @@ fn supertrait_definitions(
 }
 
 struct HirEdgeCollector<'a, 'tcx> {
+    register_assembly: &'a mut BTreeMap<u32, Vec<RegisterAssembly>>,
     compiler: &'a Compiler,
     tcx: TyCtxt<'tcx>,
     source: &'a SourceInventory,
@@ -2084,11 +2117,18 @@ impl<'tcx> Visitor<'tcx> for HirEdgeCollector<'_, 'tcx> {
             self.error = Some(DefinitionError::IncompleteDependency);
             return;
         }
-        self.record(
-            CRATE_DEF_ID.to_def_id(),
-            DependencyKind::OpaqueSource,
-            self.tcx.hir_span(id),
-        );
+        if let Some(block) = RegisterAssembly::collect(&self.tcx.sess.target.arch, asm) {
+            self.register_assembly
+                .entry(raw_local_id(expected_owner))
+                .or_default()
+                .push(block);
+        } else {
+            self.record(
+                CRATE_DEF_ID.to_def_id(),
+                DependencyKind::OpaqueSource,
+                self.tcx.hir_span(id),
+            );
+        }
         intravisit::walk_inline_asm(self, asm, id);
     }
 
@@ -8137,6 +8177,46 @@ mod exact_tests {
             external_definitions: BTreeSet::from([external_deref, external_deref_method]),
             edges,
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn register_assembly_is_checked_in_order_within_each_definition() {
+        use crate::snapshot::{CompilerDecisionSnapshot, SnapshotDiff};
+
+        let source = r#"
+use std::arch::x86_64::*;
+fn main() {
+    unsafe {
+        let mut a = _mm_set1_epi32(1);
+        let b = _mm_set1_epi32(2);
+        std::arch::asm!("paddd {0}, {1}", inout(xmm_reg) a, in(xmm_reg) b, options(pure, nomem));
+        std::arch::asm!("pxor {0}, {1}", inout(xmm_reg) a, in(xmm_reg) b, options(pure, nomem));
+        println!("{}", _mm_cvtsi128_si32(a));
+    }
+}
+"#;
+        let (sysroot, target) = compiler_context();
+        let mut graph = crate::input::inspect_source_with_dependencies(
+            &SourceInput::binary(source.to_owned(), Edition::Rust2024, target),
+            &sysroot,
+        )
+        .unwrap()
+        .graph;
+        let original = CompilerDecisionSnapshot::reduced(&graph).unwrap();
+        let blocks = graph
+            .definitions
+            .register_assembly
+            .values_mut()
+            .next()
+            .unwrap();
+        assert_eq!(blocks.len(), 2);
+        blocks.reverse();
+        let reordered = CompilerDecisionSnapshot::reduced(&graph).unwrap();
+        assert!(matches!(
+            original.first_difference(&reordered),
+            Some(SnapshotDiff::Node { .. })
+        ));
     }
 
     fn inspect(source: &str) -> DefinitionGraph {

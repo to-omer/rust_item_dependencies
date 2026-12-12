@@ -1894,8 +1894,13 @@ fn normalize_definition_graph(
             *site = coordinates.original_range(*site)?;
         }
     }
-    *graph = DefinitionGraph::new(definitions, graph.external_definitions.clone(), edges)
-        .map_err(DefinitionError::from)?;
+    *graph = DefinitionGraph::with_assembly(
+        definitions,
+        graph.external_definitions.clone(),
+        edges,
+        std::mem::take(&mut graph.register_assembly),
+    )
+    .map_err(DefinitionError::from)?;
     Ok(())
 }
 

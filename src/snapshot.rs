@@ -41,7 +41,7 @@ pub(crate) enum SnapshotNodeKey {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum SnapshotNodeDecision {
-    Definition,
+    Definition(Vec<crate::definitions::RegisterAssembly>),
     ExternalDefinition,
     Expansion(SnapshotExpansionDecision),
     Proof(SnapshotProofDecision),
@@ -1087,7 +1087,14 @@ fn snapshot_node(
     match node {
         GraphNode::Definition(id) => Ok((
             SnapshotNodeKey::Definition(definition_key(graph, id)?.clone()),
-            SnapshotNodeDecision::Definition,
+            SnapshotNodeDecision::Definition(
+                graph
+                    .definitions
+                    .register_assembly
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
         )),
         GraphNode::ExternalDefinition(id) => Ok((
             SnapshotNodeKey::ExternalDefinition(external_definition_key(graph, id)?.clone()),
@@ -1577,7 +1584,7 @@ mod tests {
             nodes: BTreeMap::from([
                 (
                     SnapshotNodeKey::Definition(entry_definition),
-                    SnapshotNodeDecision::Definition,
+                    SnapshotNodeDecision::Definition(Vec::new()),
                 ),
                 (
                     SnapshotNodeKey::Mono(entry_instance),
@@ -1661,6 +1668,7 @@ mod tests {
         };
         DependencyGraph {
             definitions: DefinitionGraph {
+                register_assembly: Default::default(),
                 definitions: vec![Definition {
                     id: DefinitionId(0),
                     key: definition_key,
@@ -2243,6 +2251,7 @@ mod tests {
         let main_key = definitions[0].key.clone();
         DependencyGraph {
             definitions: DefinitionGraph {
+                register_assembly: Default::default(),
                 definitions,
                 external_definitions: Vec::new(),
                 edges: Vec::new(),
@@ -2820,6 +2829,7 @@ mod tests {
             .collect::<BTreeSet<_>>();
         let graph = DependencyGraph {
             definitions: DefinitionGraph {
+                register_assembly: Default::default(),
                 definitions,
                 external_definitions: Vec::new(),
                 edges: Vec::new(),
@@ -2864,6 +2874,7 @@ mod tests {
     fn original_snapshot_excludes_only_removed_use_item_prefixes() {
         let graph = DependencyGraph {
             definitions: DefinitionGraph {
+                register_assembly: Default::default(),
                 definitions: vec![
                     written_definition(0, DefinitionKind::Use, WrittenUnitKind::UseItem, 0, 1),
                     written_definition(1, DefinitionKind::Use, WrittenUnitKind::UseItem, 1, 2),
@@ -2972,6 +2983,7 @@ mod tests {
         edges.extend(deleted_edges);
         let original_graph = DependencyGraph {
             definitions: DefinitionGraph {
+                register_assembly: Default::default(),
                 definitions: vec![main_definition.clone()],
                 external_definitions: external_definitions.clone(),
                 edges: Vec::new(),
@@ -2987,6 +2999,7 @@ mod tests {
         };
         let reduced_graph = DependencyGraph {
             definitions: DefinitionGraph {
+                register_assembly: Default::default(),
                 definitions: vec![main_definition],
                 external_definitions: external_definitions[..2].to_vec(),
                 edges: Vec::new(),
@@ -3547,6 +3560,7 @@ mod tests {
         }
         let graph = DependencyGraph {
             definitions: DefinitionGraph {
+                register_assembly: Default::default(),
                 definitions: Vec::new(),
                 external_definitions: Vec::new(),
                 edges: Vec::new(),
