@@ -704,6 +704,7 @@ fn graph(definitions: Vec<Definition>, mut edges: Vec<DependencyEdge>) -> Depend
     ));
     DependencyGraph {
         definitions: DefinitionGraph {
+            register_assembly: Default::default(),
             definitions,
             external_definitions: Vec::new(),
             edges: Vec::new(),
@@ -5159,6 +5160,7 @@ fn a_reexport_definition_root_retains_a_generic_function_without_a_mono_node() {
     ];
     let graph = DependencyGraph::new(
         DefinitionGraph {
+            register_assembly: Default::default(),
             definitions,
             external_definitions: Vec::new(),
             edges: Vec::new(),
@@ -7698,6 +7700,7 @@ fn macro_capture_slots_use_directed_compile_requirements_and_exact_invocation_co
 
     let mut graph = DependencyGraph {
         definitions: DefinitionGraph {
+            register_assembly: Default::default(),
             definitions: Vec::new(),
             external_definitions: Vec::new(),
             edges: Vec::new(),

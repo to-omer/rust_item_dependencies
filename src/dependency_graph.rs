@@ -2263,6 +2263,7 @@ mod tests {
             def_path_hash: [1; 16],
         };
         let definitions = DefinitionGraph {
+            register_assembly: Default::default(),
             definitions: vec![Definition {
                 id: DefinitionId(0),
                 key: main_key.clone(),
@@ -2533,6 +2534,7 @@ mod tests {
             def_path_hash: [1; 16],
         };
         let graph = DefinitionGraph {
+            register_assembly: Default::default(),
             definitions: definitions.clone(),
             external_definitions: vec![ExternalDefinition {
                 id: ExternalDefinitionId(0),
@@ -3768,6 +3770,7 @@ mod tests {
         ));
         assert!(valid_proof_relations(&proofs, &edges));
         let empty_definitions = DefinitionGraph {
+            register_assembly: Default::default(),
             definitions: Vec::new(),
             external_definitions: Vec::new(),
             edges: Vec::new(),
