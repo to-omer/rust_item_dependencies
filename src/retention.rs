@@ -110,6 +110,19 @@ fn source_macro_matcher_requirements(
         }
     }
     let mut requirements = Vec::new();
+    // The same matcher can also feed a different surviving repetition.
+    // Deleting its peer independently would shift or truncate the pairing.
+    for template in &source.macro_templates {
+        for &(a, b) in &template.paired_inputs {
+            for (right, required) in [(a, b), (b, a)] {
+                requirements.push(ConditionalSourceRequirement {
+                    left: template.unit,
+                    right,
+                    required,
+                });
+            }
+        }
+    }
     for repetition in &source.macro_repetitions {
         let (rules, index) = rules_by_member[&repetition.rule];
         // A surviving earlier rule could match after invocation input is removed.
@@ -148,6 +161,7 @@ pub(crate) struct MacroRuleSelectionRequirement {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct SourceDisjunction {
     pub trigger: SourceUnitId,
+    pub also_requires: Option<SourceUnitId>,
     pub choices: Vec<SourceUnitId>,
 }
 
@@ -200,6 +214,7 @@ fn source_macro_rule_disjunctions(
             definition, rules, ..
         } => Some(SourceDisjunction {
             trigger: *definition,
+            also_requires: None,
             choices: rules.clone(),
         }),
     })
@@ -261,6 +276,7 @@ fn source_macro_repetition_disjunctions(
         .filter(|repetition| repetition.minimum == 1)
         .map(|repetition| SourceDisjunction {
             trigger: repetition.parent,
+            also_requires: None,
             choices: repetition
                 .elements
                 .iter()
@@ -1435,6 +1451,7 @@ fn is_compiler_dependency(kind: &DependencyKind) -> bool {
         | DependencyKind::ExpansionSemanticParent
         | DependencyKind::ExpansionSourceCallParent
         | DependencyKind::MacroDefinition
+        | DependencyKind::MacroResolution { .. }
         | DependencyKind::GeneratedBy
         | DependencyKind::SelectionProof { .. }
         | DependencyKind::ProofRelation { .. }
@@ -1725,7 +1742,8 @@ fn validate_constraints(
     let mut actual_macro_rule_disjunctions = BTreeSet::new();
     let mut actual_macro_repetition_disjunctions = BTreeSet::new();
     for disjunction in &constraints.disjunctions {
-        if !valid_unit(disjunction.trigger)
+        if disjunction.also_requires.is_some()
+            || !valid_unit(disjunction.trigger)
             || source.units[disjunction.trigger.0 as usize].cfg_state != CfgState::Active
             || disjunction.choices.is_empty()
         {
@@ -1776,6 +1794,7 @@ fn validate_constraints(
         }
         disjunctions.push(SourceDisjunction {
             trigger: disjunction.trigger,
+            also_requires: None,
             choices: choices.into_iter().collect(),
         });
     }
@@ -1783,6 +1802,48 @@ fn validate_constraints(
         || actual_macro_repetition_disjunctions != expected_macro_repetition_disjunctions
     {
         return Err(RetentionError::InvalidConstraint);
+    }
+    // A transcriber variable can be nested several levels below its
+    // repetition. These descendants are validated with the template layout.
+    let mut nonempty = BTreeMap::<_, Vec<_>>::new();
+    for template in &source.macro_templates {
+        for choices in &template.repetition_drivers {
+            disjunctions.push(SourceDisjunction {
+                trigger: template.unit,
+                also_requires: None,
+                choices: choices.clone(),
+            });
+        }
+        if let Some(matcher) = template.nonempty_matcher {
+            nonempty
+                .entry((template.rule, matcher))
+                .or_default()
+                .push(template.unit);
+        }
+    }
+    // A transcriber '+' may consume a matcher '*' or '?'. It requires a
+    // witness only for surviving invocations or enclosing iterations.
+    for repetition in &source.macro_repetitions {
+        if repetition.minimum != 0 || repetition.elements.is_empty() {
+            continue;
+        }
+        let matcher = *repetition
+            .repetition_path
+            .last()
+            .ok_or(RetentionError::InvalidConstraint)?;
+        if let Some(triggers) = nonempty.get(&(repetition.rule, matcher)) {
+            for &trigger in triggers {
+                disjunctions.push(SourceDisjunction {
+                    trigger,
+                    also_requires: Some(repetition.parent),
+                    choices: repetition
+                        .elements
+                        .iter()
+                        .map(|element| element.unit)
+                        .collect(),
+                });
+            }
+        }
     }
     disjunctions.sort();
     let compiler_disjunctions = validate_external_crate_facts(
@@ -2411,7 +2472,10 @@ fn definition_singleton_source_units(
                     break (!refined).then_some(definition_units[current]);
                 }
                 DefinitionOrigin::CompilerGenerated { .. } | DefinitionOrigin::Injected { .. } => {
-                    current = definition.parent.ok_or(RetentionError::InvalidGraph)?.0 as usize;
+                    current = definition
+                        .source_parent()
+                        .ok_or(RetentionError::InvalidGraph)?
+                        .0 as usize;
                 }
             }
         };
@@ -2480,7 +2544,9 @@ fn resolve_definition_unit(
             *invocation
         }
         DefinitionOrigin::CompilerGenerated { .. } | DefinitionOrigin::Injected { .. } => {
-            let parent = definition.parent.ok_or(RetentionError::InvalidGraph)?;
+            let parent = definition
+                .source_parent()
+                .ok_or(RetentionError::InvalidGraph)?;
             resolve_definition_unit(source, graph, parent.0 as usize, states, units)?
         }
     };

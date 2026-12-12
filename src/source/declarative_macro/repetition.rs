@@ -36,22 +36,23 @@ pub(super) struct PendingRepetitionFacts {
 }
 
 #[cfg(rust_item_dependencies_patched)]
-pub(super) struct MatcherRepetitionDraft {
+pub(super) struct MatcherRepetitionDraft<'a> {
     pub(super) units: Vec<PendingUnit>,
     pub(super) facts: Vec<PendingRepetitionFacts>,
+    pub(super) elements: BTreeMap<(usize, &'a [usize], usize), u32>,
     pub(super) next_temporary: u32,
 }
 
 #[cfg(rust_item_dependencies_patched)]
-pub(super) fn matcher_repetitions(
+pub(super) fn matcher_repetitions<'a>(
     compiler: &Compiler,
     inventory: &SourceInventory,
     invocation: &WrittenUnit,
     rule: SourceUnitId,
-    matcher: &MacroMatcherObservation,
+    matcher: &'a MacroMatcherObservation,
     protected_inputs: &[MacroInputTokenRange],
     next_temporary: u32,
-) -> Result<Option<MatcherRepetitionDraft>, SourceError> {
+) -> Result<Option<MatcherRepetitionDraft<'a>>, SourceError> {
     let Some(paths) = matcher_repetition_paths(matcher) else {
         return Ok(None);
     };
@@ -239,6 +240,7 @@ pub(super) fn matcher_repetitions(
     Ok(Some(MatcherRepetitionDraft {
         units: local_pending,
         facts,
+        elements,
         next_temporary: local_next,
     }))
 }

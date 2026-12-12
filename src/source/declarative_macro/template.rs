@@ -39,11 +39,45 @@ struct TemplateProjection {
 }
 
 #[cfg(rust_item_dependencies_patched)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct RepetitionDrivers {
+    pub(super) by_matcher: BTreeMap<usize, Vec<ByteRange>>,
+    pub(super) requires_iteration: bool,
+}
+
+#[cfg(rust_item_dependencies_patched)]
 pub(super) struct TemplateExpansionCandidates {
     pub(super) candidates: Vec<TemplateCandidate>,
+    pub(super) repetition_drivers: BTreeMap<ByteRange, RepetitionDrivers>,
     pub(super) blocked_template_ranges: Vec<ByteRange>,
     pub(super) captures: Option<TemplateCaptureObservation>,
     pub(super) protected_inputs: Vec<MacroInputTokenRange>,
+}
+
+#[cfg(rust_item_dependencies_patched)]
+pub(super) fn crosses_repetition_boundary(
+    validated: ValidatedDeclarativeOutputMeaning<'_>,
+) -> bool {
+    // The terminator or name of a statement macro can come from a different
+    // repetition than the rest of the call. Removing just that input could
+    // leave a different expression (e.g. `$($name)?!(expr)` becomes `!(expr)`).
+    // A forwarded token stream may span iterations of the same repetition.
+    let expansion = validated.observation();
+    validated.children().iter().any(|child| {
+        let range = child.output();
+        let tokens = &expansion.output_tokens[range.start as usize..range.end as usize];
+        let (Some(first), Some(last)) = (tokens.first(), tokens.last()) else {
+            return true;
+        };
+        first
+            .iterations
+            .last()
+            .map(|iteration| iteration.repetition_component)
+            != last
+                .iterations
+                .last()
+                .map(|iteration| iteration.repetition_component)
+    })
 }
 
 #[cfg(rust_item_dependencies_patched)]
@@ -286,6 +320,39 @@ pub(super) fn template_candidates_for_expansion(
         candidates.insert(first.range, kind);
     }
     let mut blocked_template_ranges = protected_use_ranges;
+    let mut repetition_drivers = BTreeMap::new();
+    let mut drivers = BTreeMap::<usize, RepetitionDrivers>::new();
+    // As in rustc's lockstep_iter_size, nested groups participate, but
+    // bindings already fixed at an outer level cannot drive an inner one.
+    // Use the template, including variables with zero output occurrences.
+    let mut enclosing = Vec::new();
+    for component in &expansion.components {
+        if component.matcher_repetitions.is_empty() {
+            continue;
+        }
+        enclosing.clear();
+        let mut parent = component.parent;
+        while let Some(index) = parent {
+            if repetitions[index] {
+                enclosing.push(index);
+            }
+            parent = parents[index];
+        }
+        let range = match original_span_range(compiler, &inventory.offsets, component.span) {
+            Ok(range) if !range.is_empty() && rule_range.contains(range) => range,
+            Ok(_) | Err(SourceError::InvalidSpan) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        for (&index, &(_, matcher)) in enclosing.iter().rev().zip(&component.matcher_repetitions) {
+            drivers
+                .entry(index)
+                .or_default()
+                .by_matcher
+                .entry(matcher)
+                .or_default()
+                .push(range);
+        }
+    }
     for (component, is_repetition) in repetitions.iter().copied().enumerate() {
         if !is_repetition {
             continue;
@@ -299,6 +366,12 @@ pub(super) fn template_candidates_for_expansion(
             Ok(_) | Err(SourceError::InvalidSpan) => return Ok(None),
             Err(error) => return Err(error),
         };
+        let Some(mut group) = drivers.remove(&component) else {
+            blocked_template_ranges.push(range);
+            continue;
+        };
+        group.requires_iteration = expansion.components[component].requires_iteration;
+        repetition_drivers.insert(range, group);
         if repetition_output_closure.descendants[component]
             || !rewrite_guard.deletion_preserves_identity(range)
             || blocked_template_ranges
@@ -318,6 +391,7 @@ pub(super) fn template_candidates_for_expansion(
         }
     }
     Ok(Some(TemplateExpansionCandidates {
+        repetition_drivers,
         candidates: candidates
             .into_iter()
             .map(|(range, kind)| TemplateCandidate { rule, range, kind })

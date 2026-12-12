@@ -140,6 +140,8 @@ fn plan_reduction(
     let external_compiler =
         external_compiler_expectation(&inspected.graph, &inspected.constraints, &retention)?;
     let rewrite = rewrite_source(&inspected.source, &retention.retained_units)?;
+    let mut definition_identity_universe = inspected.definition_identity_universe;
+    definition_identity_universe.project_through_rewrite(&inspected.source, &rewrite)?;
     Ok(ReductionPlan {
         source: inspected.source,
         graph: inspected.graph,
@@ -147,7 +149,7 @@ fn plan_reduction(
         retention,
         rewrite,
         external_compiler,
-        definition_identity_universe: inspected.definition_identity_universe,
+        definition_identity_universe,
     })
 }
 

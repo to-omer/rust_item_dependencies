@@ -3451,7 +3451,7 @@ impl DefinitionMacroProducerIndex {
                     }
                     DefinitionOrigin::CompilerGenerated { .. }
                     | DefinitionOrigin::Injected { .. } => {
-                        let Some(parent) = definition.parent else {
+                        let Some(parent) = definition.source_parent() else {
                             break Err(RetentionError::IncompleteMacroProductConstraints);
                         };
                         let parent_index = parent.0 as usize;
@@ -3522,7 +3522,7 @@ impl DefinitionMacroProducerIndex {
                 {
                     break Err(RetentionError::InvalidConstraint);
                 }
-                let Some(parent) = definition.parent else {
+                let Some(parent) = definition.source_parent() else {
                     break Err(RetentionError::InvalidConstraint);
                 };
                 let parent_index = parent.0 as usize;

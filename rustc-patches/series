@@ -29,3 +29,5 @@
 0028-rustc-expose-discarded-declarative-output-ranges.patch
 0029-bootstrap-emit-target-metadata-artifacts.patch
 0030-bootstrap-enable-compiler-private-apis-in-release-builds.patch
+0031-rustc-distinguish-function-local-output-attributes.patch
+0032-rustc-observe-repetition-drivers-and-statement-boundaries.patch

@@ -1660,6 +1660,9 @@ fn macro_capture_inventory(source: &str) -> SourceInventory {
     }];
     inventory.macro_templates = (5..=6)
         .map(|unit| MacroTemplateSourceFacts {
+            nonempty_matcher: None,
+            paired_inputs: Vec::new(),
+            repetition_drivers: Vec::new(),
             unit: SourceUnitId(unit),
             rule: SourceUnitId(2),
         })

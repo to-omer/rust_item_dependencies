@@ -434,6 +434,9 @@ fn nested_layout() -> (
         unit(8, WrittenUnitKind::NestedItem, (58, 72), Some(4)),
     ];
     let templates = vec![MacroTemplateSourceFacts {
+        nonempty_matcher: None,
+        paired_inputs: Vec::new(),
+        repetition_drivers: Vec::new(),
         unit: SourceUnitId(3),
         rule: SourceUnitId(2),
     }];
@@ -637,6 +640,9 @@ m!(other,spare,unused);\n";
     let macro_rules = refined_rules(1, &[2], &[2, 2]);
     let templates = (6..=8)
         .map(|unit| MacroTemplateSourceFacts {
+            nonempty_matcher: None,
+            paired_inputs: Vec::new(),
+            repetition_drivers: Vec::new(),
             unit: SourceUnitId(unit),
             rule: SourceUnitId(2),
         })
@@ -801,6 +807,9 @@ fn templates_require_an_observed_rule_but_not_the_first_rule() {
         unit(4, WrittenUnitKind::NestedItem, (25, 30), Some(3)),
     ];
     let templates = vec![MacroTemplateSourceFacts {
+        nonempty_matcher: None,
+        paired_inputs: Vec::new(),
+        repetition_drivers: Vec::new(),
         unit: SourceUnitId(4),
         rule: SourceUnitId(3),
     }];
@@ -890,6 +899,9 @@ fn rejects_a_template_assigned_to_a_non_nearest_rule() {
         unit(5, WrittenUnitKind::NestedItem, (20, 30), Some(4)),
     ];
     let templates = vec![MacroTemplateSourceFacts {
+        nonempty_matcher: None,
+        paired_inputs: Vec::new(),
+        repetition_drivers: Vec::new(),
         unit: SourceUnitId(5),
         rule: SourceUnitId(2),
     }];

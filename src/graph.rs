@@ -104,7 +104,15 @@ pub struct Definition {
     pub key: DefinitionKey,
     pub kind: DefinitionKind,
     pub parent: Option<DefinitionId>,
+    pub(crate) generated_owner: Option<DefinitionId>,
     pub origin: DefinitionOrigin,
+}
+
+impl Definition {
+    /// rustc defines anonymous associated types beside the methods that produce them.
+    pub(crate) fn source_parent(&self) -> Option<DefinitionId> {
+        self.generated_owner.or(self.parent)
+    }
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -303,6 +311,27 @@ impl DefinitionGraph {
             }) {
                 return Err(GraphError::InvalidDefinition);
             }
+            let anonymous_associated_type = matches!(
+                definition.origin,
+                DefinitionOrigin::CompilerGenerated {
+                    role: GeneratedRole::AnonymousAssociatedType,
+                    ..
+                } | DefinitionOrigin::Expanded {
+                    generated_role: Some(GeneratedRole::AnonymousAssociatedType),
+                    ..
+                }
+            );
+            if anonymous_associated_type != definition.generated_owner.is_some()
+                || definition.generated_owner.is_some_and(|owner| {
+                    definition.kind != DefinitionKind::AssociatedType
+                        || definitions.get(owner.0 as usize).is_none_or(|owner| {
+                            owner.kind != DefinitionKind::AssociatedFunction
+                                || owner.parent != definition.parent
+                        })
+                })
+            {
+                return Err(GraphError::InvalidDefinition);
+            }
         }
         if definitions
             .iter()
@@ -441,6 +470,7 @@ mod tests {
                 key: DefinitionKey(vec![root_part.clone()]),
                 kind: DefinitionKind::Crate,
                 parent: None,
+                generated_owner: None,
                 origin: root_origin,
             },
             Definition {
@@ -448,6 +478,7 @@ mod tests {
                 key: DefinitionKey(vec![root_part, child_part]),
                 kind: DefinitionKind::Function,
                 parent: Some(DefinitionId(0)),
+                generated_owner: None,
                 origin: child_origin,
             },
         ]

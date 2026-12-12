@@ -25,13 +25,15 @@ use crate::source::{
 #[cfg(rust_item_dependencies_patched)]
 use super::capture::{
     PendingCaptureInputFacts, TemplateCaptureObservation, capture_slot_drafts_for_rule,
+    template_component_units,
 };
 #[cfg(rust_item_dependencies_patched)]
 use super::repetition::{MatcherRepetitionDraft, PendingRepetitionFacts, matcher_repetitions};
 #[cfg(rust_item_dependencies_patched)]
 use super::template::{
-    ClassifiedTemplate, TemplateCandidate, blocked_range_index, classify_template_candidates,
-    range_index_contains, template_candidates_for_expansion,
+    ClassifiedTemplate, RepetitionDrivers, TemplateCandidate, blocked_range_index,
+    classify_template_candidates, crosses_repetition_boundary, range_index_contains,
+    template_candidates_for_expansion,
 };
 #[cfg(rust_item_dependencies_patched)]
 use super::validation::{repetition_key, validate_declarative_macro_source_facts};
@@ -42,10 +44,12 @@ use super::{
 };
 
 #[cfg(rust_item_dependencies_patched)]
-#[derive(Clone, Copy)]
 struct PendingTemplateFacts {
     unit: u32,
     rule: u32,
+    repetition_drivers: Vec<Vec<u32>>,
+    nonempty_matcher: Option<u32>,
+    paired_inputs: Vec<(u32, u32)>,
 }
 
 #[cfg(rust_item_dependencies_patched)]
@@ -66,6 +70,7 @@ pub(super) struct CompilerObservations<'tcx> {
     protected_inputs: FxHashMap<ExpnId, Vec<MacroInputTokenRange>>,
     complete_rules: BTreeMap<SourceUnitId, bool>,
     templates: Vec<ClassifiedTemplate>,
+    repetition_drivers: BTreeMap<(SourceUnitId, ByteRange), RepetitionDrivers>,
     capture_observations: FxHashMap<ExpnId, TemplateCaptureObservation>,
 }
 
@@ -137,7 +142,7 @@ impl<'tcx> CompilerObservations<'tcx> {
                 return Err(SourceError::IncompleteMacroRuleObservation);
             }
         }
-        let eligible = eligible_declarative_expansions(
+        let mut eligible = eligible_declarative_expansions(
             compiler,
             inventory,
             outputs,
@@ -153,6 +158,7 @@ impl<'tcx> CompilerObservations<'tcx> {
         let mut complete_rules = BTreeMap::<SourceUnitId, bool>::new();
         let mut candidates = BTreeSet::<TemplateCandidate>::new();
         let mut blocked_template_ranges = BTreeSet::<(SourceUnitId, ByteRange)>::new();
+        let mut repetition_drivers = BTreeMap::new();
         let mut capture_observations = FxHashMap::<ExpnId, TemplateCaptureObservation>::default();
         let mut protected_inputs = FxHashMap::default();
         let parser_tokens =
@@ -189,6 +195,11 @@ impl<'tcx> CompilerObservations<'tcx> {
                 complete_rules.insert(rule, false);
                 continue;
             };
+            if crosses_repetition_boundary(expansion) {
+                eligible.remove(expansion_id);
+                complete_rules.insert(rule, false);
+                continue;
+            }
             let Some(observed) = template_candidates_for_expansion(
                 compiler,
                 tcx,
@@ -203,6 +214,19 @@ impl<'tcx> CompilerObservations<'tcx> {
                 continue;
             };
             candidates.extend(observed.candidates);
+            for (range, drivers) in observed.repetition_drivers {
+                match repetition_drivers.entry((rule, range)) {
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(drivers);
+                    }
+                    std::collections::btree_map::Entry::Occupied(entry)
+                        if entry.get() != &drivers =>
+                    {
+                        complete_rules.insert(rule, false);
+                    }
+                    _ => {}
+                }
+            }
             if !observed.protected_inputs.is_empty() {
                 protected_inputs.insert(*expansion_id, observed.protected_inputs);
             }
@@ -237,6 +261,7 @@ impl<'tcx> CompilerObservations<'tcx> {
             protected_inputs,
             complete_rules,
             templates,
+            repetition_drivers,
             capture_observations,
         })
     }
@@ -304,10 +329,6 @@ impl RefinementDraft {
                 atomic_representative: temporary_id,
                 syntax_ordinal: temporary_id,
             });
-            templates.push(PendingTemplateFacts {
-                unit: temporary_id,
-                rule: candidate.rule.0,
-            });
         }
 
         let mut selected_expansions_by_rule = BTreeMap::<SourceUnitId, Vec<ExpnId>>::new();
@@ -332,6 +353,69 @@ impl RefinementDraft {
         }
         for candidates in template_candidates_by_rule.values_mut() {
             candidates.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+        }
+        let mut represented_pluses = BTreeMap::<SourceUnitId, usize>::new();
+        let mut partners = BTreeMap::<(SourceUnitId, usize), Vec<(usize, usize)>>::new();
+        let unsplit_rules = observations
+            .repetition_drivers
+            .iter()
+            .filter_map(|(&(rule, range), drivers)| {
+                (drivers.by_matcher.len() > 1 && !template_units.contains_key(&(rule, range)))
+                    .then_some(rule)
+            })
+            .collect::<BTreeSet<_>>();
+        for (&rule, candidates) in &template_candidates_by_rule {
+            let drivers = |range| observations.repetition_drivers.get(&(rule, range));
+            let components = candidates
+                .iter()
+                .filter_map(|&(range, _)| drivers(range))
+                .flat_map(|drivers| drivers.by_matcher.values())
+                .flatten()
+                .copied()
+                .collect();
+            let units = template_component_units(&components, candidates)
+                .ok_or(SourceError::IncompleteDeclarativeMacroObservation)?;
+            for &(range, unit) in candidates {
+                let mut repetition_drivers = Vec::new();
+                let mut nonempty_matcher = None;
+                if let Some(drivers) = drivers(range) {
+                    let (&first, _) = drivers
+                        .by_matcher
+                        .first_key_value()
+                        .ok_or(SourceError::IncompleteDeclarativeMacroObservation)?;
+                    if drivers.requires_iteration {
+                        nonempty_matcher =
+                            Some(u32::try_from(first).map_err(|_| SourceError::SourceTooLarge)?);
+                        *represented_pluses.entry(rule).or_default() += 1;
+                    }
+                    for (&matcher, components) in &drivers.by_matcher {
+                        let choices = components
+                            .iter()
+                            .map(|component| units[component])
+                            .collect::<BTreeSet<_>>();
+                        if !choices.contains(&unit) {
+                            repetition_drivers.push(choices.into_iter().collect());
+                        }
+                        if matcher != first {
+                            partners
+                                .entry((rule, first))
+                                .or_default()
+                                .push((templates.len(), matcher));
+                            partners
+                                .entry((rule, matcher))
+                                .or_default()
+                                .push((templates.len(), first));
+                        }
+                    }
+                }
+                templates.push(PendingTemplateFacts {
+                    unit,
+                    rule: rule.0,
+                    repetition_drivers,
+                    nonempty_matcher,
+                    paired_inputs: Vec::new(),
+                });
+            }
         }
 
         let mut capture_slots = Vec::new();
@@ -383,7 +467,7 @@ impl RefinementDraft {
         }
 
         let mut repetitions = Vec::new();
-        for &(_, expansion_id, origin) in &observations.ordered {
+        'invocation: for &(_, expansion_id, origin) in &observations.ordered {
             if origin.implementation_kind != MacroImplementationKind::Declarative
                 || !observations.eligible.contains(&expansion_id)
             {
@@ -404,6 +488,18 @@ impl RefinementDraft {
             else {
                 continue;
             };
+            // When a '+' cannot be represented by a separate template unit,
+            // we cannot condition its nonempty input on that unit's survival.
+            let plus_count = expansion
+                .components
+                .iter()
+                .filter(|component| component.requires_iteration)
+                .count();
+            if plus_count != represented_pluses.get(&rule).copied().unwrap_or_default()
+                || unsplit_rules.contains(&rule)
+            {
+                continue;
+            }
             let Some(editable) = source_resolver.resolve(compiler, inventory, expansion_id)? else {
                 continue;
             };
@@ -442,8 +538,25 @@ impl RefinementDraft {
             let MatcherRepetitionDraft {
                 units,
                 facts,
+                elements,
                 next_temporary: observed_next,
             } = observed;
+            // Check both directions before committing any part of this call.
+            // A protected input may have prevented just one side from splitting.
+            let mut pairs = Vec::new();
+            for (&(index, path, position), &unit) in &elements {
+                for &(template, peer) in partners.get(&(rule, index)).into_iter().flatten() {
+                    let Some(&other) = elements.get(&(peer, path, position)) else {
+                        continue 'invocation;
+                    };
+                    if index < peer {
+                        pairs.push((template, unit, other));
+                    }
+                }
+            }
+            for (template, unit, other) in pairs {
+                templates[template].paired_inputs.push((unit, other));
+            }
             pending.extend(units);
             repetitions.extend(facts);
             next_temporary = observed_next;
@@ -498,6 +611,17 @@ impl RefinementDraft {
             .map(|facts| MacroTemplateSourceFacts {
                 unit: id_map[&facts.unit],
                 rule: id_map[&facts.rule],
+                repetition_drivers: facts
+                    .repetition_drivers
+                    .into_iter()
+                    .map(|choices| choices.iter().map(|id| id_map[id]).collect())
+                    .collect(),
+                nonempty_matcher: facts.nonempty_matcher,
+                paired_inputs: facts
+                    .paired_inputs
+                    .into_iter()
+                    .map(|(a, b)| (id_map[&a], id_map[&b]))
+                    .collect(),
             })
             .collect::<Vec<_>>();
         templates.sort();

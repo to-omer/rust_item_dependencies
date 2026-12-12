@@ -13,6 +13,7 @@ use super::{
 
 struct RankedSourceDisjunction {
     trigger: SourceUnitId,
+    also_requires: Option<SourceUnitId>,
     choices: Vec<SourceUnitId>,
     selected: SourceUnitId,
 }
@@ -111,11 +112,15 @@ impl DisjunctionClosure {
                 })
                 .ok_or(RetentionError::InvalidConstraint)?;
             source_triggers[disjunction.trigger.0 as usize].push(index);
+            if let Some(other) = disjunction.also_requires {
+                source_triggers[other.0 as usize].push(index);
+            }
             for &choice in &disjunction.choices {
                 source_choices[choice.0 as usize].push(index);
             }
             ranked_source.push(RankedSourceDisjunction {
                 trigger: disjunction.trigger,
+                also_requires: disjunction.also_requires,
                 choices: disjunction.choices.clone(),
                 selected,
             });
@@ -424,9 +429,14 @@ impl DisjunctionClosure {
                 continue;
             }
             let facts = &self.source[index];
-            if retained.contains(&facts.trigger)
-                && facts.choices.iter().any(|choice| retained.contains(choice))
+            if !retained.contains(&facts.trigger)
+                || facts
+                    .also_requires
+                    .is_some_and(|id| !retained.contains(&id))
             {
+                continue;
+            }
+            if facts.choices.iter().any(|choice| retained.contains(choice)) {
                 self.source_complete[index] = true;
                 continue;
             }
